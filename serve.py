@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import os
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,7 +19,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent
-SONGS = ROOT / "songs"
+# 곡 폴더 위치는 KARAOKE_SONGS 환경 변수로 바꿀 수 있다 (예: 마운트된 볼륨)
+SONGS = Path(os.environ.get("KARAOKE_SONGS") or ROOT / "songs").resolve()
 PLAYER = ROOT / "player"
 STEMS = {"instrumental": "instrumental.ogg", "vocals": "vocals.ogg"}
 KEY_RANGE = range(-12, 13)

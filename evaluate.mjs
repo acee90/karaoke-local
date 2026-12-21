@@ -143,7 +143,7 @@ const args = process.argv.slice(2);
 let chartOverride;
 const ci = args.indexOf('--chart');
 if (ci >= 0) [, chartOverride] = args.splice(ci, 2);
-const songsDir = join(ROOT, 'songs');
+const songsDir = process.env.KARAOKE_SONGS || join(ROOT, 'songs');
 const dirs = args.length ? args
   : readdirSync(songsDir).map((d) => join(songsDir, d)).filter((d) => existsSync(join(d, 'chart.json')));
 

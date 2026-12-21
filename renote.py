@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -65,7 +66,8 @@ def main() -> int:
     repitch = "--pitch" in sys.argv[1:]
     music = "--no-music" not in sys.argv[1:]
     dirs = [Path(a) for a in args] or sorted(
-        d for d in Path("songs").iterdir() if (d / "chart.json").is_file())
+        d for d in Path(os.environ.get("KARAOKE_SONGS") or "songs").iterdir()
+        if (d / "chart.json").is_file())
     for d in dirs:
         renote(d, repitch, music=music)
     return 0

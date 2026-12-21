@@ -20,6 +20,7 @@
 | `renote.py` | 이미 변환한 곡의 노트만 다시 만들기 (노트 만드는 방식을 고쳤을 때) |
 | `evaluate.mjs` | 차트 품질 자동 평가 |
 | `serve.py` | 플레이어 로컬 서버 (곡 목록, 키 변경) |
+| `scripts/sync-songs.sh` | 비공개 곡 저장소와 `songs/` 동기화 |
 | `player/` | 플레이어 화면 (`app.js`), 음정 검출·채점 로직 (`pitch.js`), 오디오 스레드 분석기 (`worklet.js`) |
 
 ## 준비
@@ -81,6 +82,26 @@ uv run serve.py
 ### 3. 점검 모드
 
 <http://localhost:8766/?selftest> 는 마이크 대신 원곡 보컬을 입력으로 넣는다. 흰 점이 파란 바를 따라가고 점수가 98점 이상이면 그 곡의 차트는 정상이다.
+
+## 다른 PC나 클라우드 개발환경에서 곡 쓰기
+
+변환한 곡은 이 저장소에 넣지 않고, 본인만 접근하는 **비공개 저장소 `karaoke-songs`** 에 따로 둔다.
+
+```bash
+scripts/sync-songs.sh
+```
+
+곡 저장소를 `songs/`로 내려받거나 최신으로 맞춘다. 새로 변환한 곡은 `scripts/sync-songs.sh push`로 올린다.
+
+| 환경 변수 | 뜻 |
+|---|---|
+| `KARAOKE_SONGS_REPO` | 곡 저장소 (`owner/name`). 기본: 이 저장소 주인의 `karaoke-songs` |
+| `KARAOKE_SONGS` | 곡 폴더 위치. 기본: `songs/`. 변환·서버·평가 스크립트가 모두 이 값을 따른다 |
+| `GH_TOKEN` / `GITHUB_TOKEN` | `gh` 로그인이 없는 환경에서 쓸 토큰. 곡 저장소 읽기 권한 필요 |
+
+클라우드 개발환경에서는 곡 저장소에 접근할 수 있게 해 주고(환경의 저장소 접근 범위에 `karaoke-songs` 추가, 또는 읽기 권한 토큰을 시크릿으로 등록), 환경 준비 스크립트에서 `uv sync && scripts/sync-songs.sh`를 실행한다. ffmpeg(rubberband 포함)와 Node.js도 필요하다. 클라우드에는 마이크가 없으므로 변환, 노트 재생성, 평가, 점검 모드만 쓸 수 있다.
+
+키 변경 음원과 영상은 곡 저장소에 올리지 않는다(필요할 때 다시 만들어진다).
 
 ## 채점 방식
 

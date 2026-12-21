@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -475,7 +476,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="영상/오디오 -> 반주 + 채점 차트")
     ap.add_argument("source", help="유튜브 URL 또는 로컬 영상/오디오 파일")
     ap.add_argument("--title", help="곡 제목 (기본: 영상 제목/파일 이름)")
-    ap.add_argument("--out", default="songs", help="곡 폴더들이 들어갈 위치")
+    ap.add_argument("--out", default=os.environ.get("KARAOKE_SONGS") or "songs",
+                    help="곡 폴더들이 들어갈 위치 (기본: KARAOKE_SONGS 환경 변수 또는 songs)")
     ap.add_argument("--separator", default="htdemucs",
                     help="보컬 분리 모델 (htdemucs | htdemucs_ft: 더 깨끗하지만 4배 느림)")
     ap.add_argument("--pitch-model", default="full", choices=["full", "tiny"],
