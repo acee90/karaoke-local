@@ -1,0 +1,7 @@
+# 변환한 곡은 저작물이라 올리지 않는다
+songs/
+
+.venv/
+__pycache__/
+*.pyc
+.claude/
