@@ -72,6 +72,10 @@
     position: absolute; right: 24px; top: 16px; font-size: 26px; font-weight: 800;
     text-shadow: 0 2px 8px #000; opacity: 0; transition: opacity .4s;
   }
+  #warn {
+    position: absolute; left: 50%; top: 12px; transform: translateX(-50%); max-width: 70%; text-align: center;
+    background: rgba(60, 40, 0, .9); border: 1px solid var(--good); color: var(--good); border-radius: 10px; padding: 7px 14px;
+  }
   #grade.show { opacity: 1; transition: none; }
 
   #roll { width: 100%; height: 210px; display: block; background: var(--panel); border-top: 1px solid var(--line); }
@@ -106,7 +110,7 @@
   .group { display: flex; align-items: center; gap: 6px; }
   .group input[type=range] { width: 90px; accent-color: var(--accent); }
   #keyVal { min-width: 34px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
-  #syncVal, #lyricSyncVal { min-width: 52px; font-variant-numeric: tabular-nums; color: var(--dim); }
+  #syncVal, #heardVal, #lyricSyncVal { min-width: 52px; font-variant-numeric: tabular-nums; color: var(--dim); }
   #hint { flex: 1 1 100%; color: var(--dim); font-size: 12px; }
 
   dialog {
@@ -114,6 +118,11 @@
     border-radius: 14px; padding: 26px 32px; text-align: center; min-width: 320px;
   }
   dialog::backdrop { background: rgba(0, 0, 0, .6); }
+  #calib { max-width: 520px; text-align: left; }
+  #calib h2 { font-size: 18px; margin: 0 0 10px; }
+  #calib p { margin: 6px 0 12px; color: var(--dim); }
+  #calib .btn { margin-right: 6px; }
+  #calStatus { min-height: 3em; margin: 16px 0; font-size: 15px; }
   #resScore { font-size: 72px; font-weight: 800; color: var(--accent); line-height: 1.1; }
   #resGrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 18px 0; }
   #resGrid b { display: block; font-size: 20px; }
@@ -137,6 +146,7 @@
       <div class="row right"><div class="line" id="lineB"><span class="base"></span><span class="fill" aria-hidden="true"></span></div></div>
     </div>
     <div id="grade"></div>
+    <div id="warn" role="status" hidden></div>
     <div id="status">곡 목록을 불러오는 중...</div>
   </div>
 
@@ -170,9 +180,14 @@
     </div>
     <div class="group"><span class="label">반주</span><input type="range" id="instVol" min="0" max="1" step="0.01" value="0.9"></div>
     <div class="group"><span class="label">가이드 보컬</span><input type="range" id="vocVol" min="0" max="1" step="0.01" value="0.15"></div>
-    <div class="group" title="내 목소리 표시가 노트보다 늦게/빠르게 찍히면 조절하세요">
-      <span class="label">싱크 보정</span>
-      <input type="range" id="sync" min="-200" max="400" step="10" value="0"><span id="syncVal">0ms</span>
+    <div class="group" title="내 목소리가 노트보다 늦게 찍히면 올리세요. 채점에만 쓰입니다">
+      <span class="label">마이크 지연</span>
+      <input type="range" id="sync" min="-200" max="700" step="5" value="0" aria-label="마이크 지연"><span id="syncVal">0ms</span>
+      <button class="btn" id="calBtn">지연 재기</button>
+    </div>
+    <div class="group" title="가사와 노트가 들리는 노래보다 앞서면 올리세요 (블루투스 이어폰). 채점에는 영향이 없습니다">
+      <span class="label">화면 싱크</span>
+      <input type="range" id="heard" min="-200" max="500" step="5" value="0" aria-label="화면 싱크"><span id="heardVal">0ms</span>
     </div>
     <div class="group" title="가사가 노래보다 빠르거나 늦으면 조절하세요 (곡마다 저장)">
       <span class="label">가사 싱크</span>
@@ -194,6 +209,18 @@
   <div id="resNote"></div>
   <button class="btn" id="resSave" title="내 PC에 WAV 파일로 내려받습니다">녹음 저장</button>
   <button class="btn primary" id="resClose">다시 부르기</button>
+</dialog>
+
+<dialog id="calib" aria-labelledby="calTitle">
+  <h2 id="calTitle">지연 재기</h2>
+  <p>노래가 귀에 들리고 내 목소리가 채점되기까지 걸리는 시간을 잽니다. 이어폰이나 마이크를 바꾸면 다시 재세요.</p>
+  <button class="btn primary" id="calLoop">이어폰을 마이크에 대고 재기</button>
+  <p>이어폰 한쪽을 마이크에 바짝 대고 누르세요. 삑 소리가 8번 납니다. 가장 정확합니다.</p>
+  <button class="btn" id="calTap">박자에 맞춰 소리 내기</button>
+  <p>이어폰을 낀 채 누르세요. 처음 4번은 듣기만 하고, 그 뒤 12번은 삑 소리에 맞춰 "타" 하고 짧게 소리 내세요.</p>
+  <div id="calStatus" role="status"></div>
+  <button class="btn primary" id="calApply" hidden>적용</button>
+  <button class="btn" id="calClose">닫기</button>
 </dialog>
 
 <script type="module" src="/player/app.js"></script>

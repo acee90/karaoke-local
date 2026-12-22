@@ -10,7 +10,7 @@
 //       'shift' { shift }  곡 위치 = 오디오 시계 - shift (재생 위치와 지연 보정을 합친 값)
 //       'reset' { t }      t로 탐색
 //       'key'   { key, t } 키 변경
-import { detectPitch, rmsDb, freqToMidi, prepareNotes, Scorer } from './pitch.js';
+import { analysisWindow, analyzeFrame, prepareNotes, Scorer } from './pitch.js';
 
 const MAX_SECONDS = 15 * 60;   // 메모리에 쌓으므로 상한을 둔다 (48kHz에서 약 86MB)
 
@@ -97,7 +97,7 @@ export function decodeWav(buf) {
 
 /** 녹음을 처음부터 다시 검출하고 채점한다. -> Scorer.summary() */
 export function rescore({ samples, meta }, chart) {
-  const WIN = 2048, rate = meta.sampleRate, hop = rate / 60;
+  const rate = meta.sampleRate, WIN = analysisWindow(rate), hop = rate / 60;
   const curve = (key) => ({ hop: chart.f0.hop, midi: chart.f0.midi, key });
   const make = (key) => new Scorer(prepareNotes(chart.notes, key), curve(key));
   let scorer = make(meta.key), shift = null, from = 0, k = 0;
@@ -123,9 +123,8 @@ export function rescore({ samples, meta }, chart) {
       if (shift == null) continue;
       const t = at + WIN / 2 / rate - shift;
       if (t < from - 0.5) continue;   // 플레이어의 onPitch와 같은 조건
-      const buf = samples.subarray(s, s + WIN);
-      const f = rmsDb(buf) > -50 ? detectPitch(buf, rate) : null;
-      scorer.push(t, f ? freqToMidi(f.freq) : null, f && f.alts.length ? f.alts.map(freqToMidi) : null);
+      const { midi, alts } = analyzeFrame(samples.subarray(s, s + WIN), rate);
+      scorer.push(t, midi, alts);
     }
   });
   while (k < meta.ops.length) apply(meta.ops[k++]);
