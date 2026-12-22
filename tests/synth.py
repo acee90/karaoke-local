@@ -17,6 +17,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import convert  # noqa: E402
+import lyrics  # noqa: E402
 
 SR, HOP = convert.SR, convert.HOP_S
 CONSONANT = 0.08   # 소절 안에서 음 사이에 오는 자음 길이 (초)
@@ -31,6 +32,8 @@ PHRASES = [
     [(74, .5), (78, .4), (79, 1.2)],
 ]
 REST = 0.7
+# 소절마다 노트 수와 음절 수가 같은 가사
+WORDS = ["가나다라", "마바 사아자", "차카 타파", "하거너 더러", "머버 서어저", "처커터"]
 CHORDS = [(43, 59, 62), (48, 64, 67), (50, 57, 66), (52, 59, 67)]   # G C D Em
 
 
@@ -50,9 +53,16 @@ def tone(midi: np.ndarray, harmonics: int = 6) -> np.ndarray:
     return sum(np.sin(k * phase) / k for k in range(1, harmonics + 1))
 
 
-def render() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(보컬, 반주, 10ms 간격 음높이). 음높이는 자음과 쉼에서 NaN이다 (crepe_pitch의 출력과 같은 꼴)."""
-    truth = melody()
+def sing(truth: list[tuple[float, float, int]], consonant: float = CONSONANT, *, voiced: bool = False,
+         rough: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """정답 노트대로 부른 (보컬, 10ms 간격 음높이).
+
+    노트 사이가 consonant 이하로 벌어진 곳은 자음(잡음)으로 채운다. 음높이는 자음과 쉼에서
+    NaN이다 (crepe_pitch의 출력과 같은 꼴).
+    voiced: 자음이 ㄴ, ㄹ, ㅁ처럼 울린다 (음높이가 이어지고 음량만 줄어든다).
+    rough: 실제 목소리처럼 음높이를 어긋나게 한다 (음마다 ±0.25반음, 프레임마다 0.1반음,
+    음에 들어갈 때 60ms 동안 1반음 아래에서 올라오기, 비브라토를 따라 3dB 흔들리는 음량).
+    """
     duration = truth[-1][0] + truth[-1][1] + 1.0
     n = int(duration * SR)
     vocals = np.zeros(n)
@@ -63,43 +73,68 @@ def render() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         # 0.2초 뒤부터 비브라토: 노트가 비브라토 때문에 잘게 쪼개지지 않는지 본다
         curve = lambda s: midi + 0.35 * np.clip((s - 0.2) / 0.1, 0, 1) * np.sin(2 * np.pi * 5.5 * s)
         env = np.minimum(1, np.minimum(x, d - x) / 0.01)
+        base = np.zeros_like(x)
+        if rough:
+            off = rng.uniform(-0.25, 0.25)
+            slide = lambda s: off - np.clip(1 - s / 0.06, 0, 1)
+            base = slide(x)
+            env = env * 10 ** (1.5 * np.clip((x - 0.2) / 0.1, 0, 1) * np.sin(2 * np.pi * 5.5 * x) / 20)
         a = int(t * SR)
-        vocals[a:a + len(x)] += 0.12 * env * tone(curve(x))
+        vocals[a:a + len(x)] += 0.12 * env * tone(curve(x) + base)
         f0, f1 = round(t / HOP), round((t + d) / HOP)
-        pitch[f0:f1] = curve(np.arange(f1 - f0) * HOP)
-        if i + 1 < len(truth) and truth[i + 1][0] - (t + d) < CONSONANT + 0.01:   # 다음 음 앞의 자음
+        s = np.arange(f1 - f0) * HOP
+        pitch[f0:f1] = curve(s) + (slide(s) + rng.normal(0, 0.1, len(s)) if rough else 0)
+        if i + 1 < len(truth) and truth[i + 1][0] - (t + d) < consonant + 0.01:   # 다음 음 앞의 자음
             b, e = int((t + d) * SR), int(truth[i + 1][0] * SR)
-            vocals[b:e] += 0.05 * rng.standard_normal(e - b)
+            if voiced:
+                vocals[b:e] += 0.05 * tone(np.full(e - b, float(midi)), 2)
+                pitch[f1:round(truth[i + 1][0] / HOP)] = midi
+            else:
+                vocals[b:e] += 0.05 * rng.standard_normal(e - b)
+    return np.stack([vocals, vocals], 1), pitch
 
+
+def render() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """합성 곡의 (보컬, 반주, 음높이)."""
+    vocals, pitch = sing(melody())
+    n = len(vocals)
     inst = np.zeros(n)
     bar = int(2.0 * SR)
     for i, a in enumerate(range(0, n, bar)):
         size = min(bar, n - a)
         for midi in CHORDS[i % len(CHORDS)]:
             inst[a:a + size] += 0.05 * tone(np.full(size, float(midi)), 3) * np.exp(-np.arange(size) / SR)
-    return np.stack([vocals, vocals], 1), np.stack([inst, inst], 1), pitch
+    return vocals, np.stack([inst, inst], 1), pitch
 
 
-def make_notes(vocals: np.ndarray, pitch: np.ndarray) -> tuple[np.ndarray, list[dict]]:
-    """convert.py와 같은 순서로 노트를 만든다."""
-    f0 = convert.voiced_pitch(pitch, convert.frame_db(vocals, len(pitch)))
-    notes = convert.segment_notes(f0, reliable=pitch)
-    return f0, convert.apply_music_rules(notes, None, convert.detect_key(notes))
+def make_notes(vocals: np.ndarray, pitch: np.ndarray, tempo: dict | None = None) -> tuple[np.ndarray, list[dict], list[float]]:
+    """(이어 붙인 음높이, 노트, 음절 시작 후보)"""
+    return convert.make_notes(pitch, convert.frame_db(vocals, len(pitch)), tempo)
 
 
 def main() -> int:
     out = Path(sys.argv[1]) / "합성곡"
     out.mkdir(parents=True, exist_ok=True)
     vocals, inst, pitch = render()
-    f0, notes = make_notes(vocals, pitch)
+    f0, notes, onsets = make_notes(vocals, pitch)
     convert.save_audio(out / "vocals.ogg", vocals)
     convert.save_audio(out / "instrumental.ogg", inst)
+    truth = melody()
+    counts = [len(p) for p in PHRASES]
+    starts = [truth[sum(counts[:i])][0] for i in range(len(counts))]
+    lrc = "\n".join(f"[00:{t:05.2f}]{w}" for t, w in zip(starts, WORDS))
     chart = {
         "version": 1, "title": "합성곡", "duration": round(len(vocals) / SR, 3),
-        "key": convert.detect_key(notes), "tempo": None, "range": convert.vocal_range(notes), "notes": notes,
+        "key": convert.detect_key(notes), "tempo": None, "range": convert.vocal_range(notes), "notes": notes, "onsets": onsets,
+        "lyrics": lyrics.attach({"duration": len(vocals) / SR, "notes": notes}, lrc_text=lrc),
         "f0": {"hop": HOP, "midi": [None if np.isnan(v) else round(float(v), 2) for v in f0]},
     }
     (out / "chart.json").write_text(json.dumps(chart, ensure_ascii=False), encoding="utf-8")
+    (out / "truth.json").write_text(json.dumps({
+        "segment": [0, round(len(vocals) / SR, 3)], "lines": starts,
+        "syllables": [t for t, _, _ in truth],
+        "notes": [{"t": t, "d": d, "midi": m} for t, d, m in truth],
+    }), encoding="utf-8")
     print(f"합성 곡 -> {out} (노트 {len(notes)}개)")
     return 0
 

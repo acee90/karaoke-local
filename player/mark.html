@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>정답 표시 - 노래방</title>
+<style>
+  :root {
+    --bg: #0e0f14; --panel: #181a22; --line: #2a2d3a; --text: #e9eaf0; --dim: #8b90a3;
+    --accent: #ff5d8f; --good: #facc15; --note: #5b6cff;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, "Noto Sans KR", sans-serif; }
+  button, select, input { font: inherit; color: inherit; }
+  header, .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  h1 { font-size: 16px; margin: 0; }
+  a { color: var(--dim); }
+  select, input[type=number] { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+  input[type=number] { width: 84px; }
+  #song { flex: 1; min-width: 160px; }
+  .btn { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  .btn:hover:not(:disabled) { border-color: var(--dim); }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+  .btn[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+  .group { display: flex; align-items: center; gap: 6px; }
+  .label { color: var(--dim); font-size: 12px; }
+  input[type=range] { width: 80px; accent-color: var(--accent); }
+  #lyrics { min-height: 92px; padding: 10px 16px; text-align: center; font-size: 16px; color: var(--dim); }
+  #lyrics .now { color: var(--text); font-size: 24px; font-weight: 700; }
+  canvas { display: block; width: 100%; height: 260px; background: var(--panel); border-block: 1px solid var(--line); cursor: crosshair; touch-action: none; }
+  #time { font-variant-numeric: tabular-nums; min-width: 92px; }
+  #counts { color: var(--dim); }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding: 14px 16px; }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+  h2 { font-size: 14px; margin: 0 0 6px; }
+  kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; font: 12px ui-monospace, monospace; }
+  ul { margin: 0; padding-left: 18px; } li { margin: 3px 0; }
+  #problems { list-style: none; padding: 0; max-height: 220px; overflow: auto; }
+  #problems button { background: none; border: 0; padding: 2px 0; text-align: left; cursor: pointer; color: var(--good); }
+  #status { color: var(--dim); }
+  #status.error { color: #f87171; }
+</style>
+</head>
+<body>
+<header>
+  <h1>정답 표시</h1>
+  <select id="song" aria-label="곡 선택"></select>
+  <span id="status" role="status">곡 목록을 불러오는 중...</span>
+  <button class="btn primary" id="save" disabled>저장</button>
+  <a href="/">노래방으로</a>
+</header>
+
+<div class="bar">
+  <div class="group"><span class="label">구간</span>
+    <input type="number" id="segA" min="0" step="0.1" aria-label="구간 시작(초)"> ~
+    <input type="number" id="segB" min="0" step="0.1" aria-label="구간 끝(초)">
+    <button class="btn" id="segHere">지금 위치부터 60초</button></div>
+  <div class="group"><span class="label">찍을 것</span>
+    <button class="btn" data-layer="syllables">음절·줄</button>
+    <button class="btn" data-layer="beats">박</button>
+    <button class="btn" data-layer="notes">노트</button></div>
+  <button class="btn" id="refine" title="이미 찍은 것을 다시 들으며 한 번 더 찍으면 두 번의 평균을 냅니다">두 번째로 찍기</button>
+  <button class="btn" id="fromSyl" hidden>음절에서 노트 만들기</button>
+</div>
+
+<div id="lyrics"><div id="prev"></div><div class="now" id="now"></div><div id="next"></div></div>
+<canvas id="view"></canvas>
+
+<div class="bar">
+  <button class="btn primary" id="play" disabled>재생</button>
+  <button class="btn" id="home">구간 처음</button>
+  <span id="time">0:00.00</span>
+  <div class="group"><span class="label">빠르기</span>
+    <select id="rate"><option value="0.5">0.5배</option><option value="0.75">0.75배</option><option value="1">1배</option></select></div>
+  <div class="group"><span class="label">보컬</span><input type="range" id="vocVol" min="0" max="1" step="0.01" value="0.9"></div>
+  <div class="group"><span class="label">반주</span><input type="range" id="instVol" min="0" max="1" step="0.01" value="0.2"></div>
+  <label class="group"><input type="checkbox" id="ticks"> 찍은 곳에서 딱 소리</label>
+  <div class="group"><span class="label">전체 밀기</span>
+    <button class="btn" id="shiftL">−10ms</button><button class="btn" id="shiftR">+10ms</button></div>
+  <span id="counts"></span>
+</div>
+
+<main>
+  <section>
+    <h2>순서와 조작</h2>
+    <ul>
+      <li><kbd>Space</kbd> 재생. 재생 중에는 소리에 맞춰 누르면 찍힌다. 가사 줄의 <b>첫 음절은</b> <kbd>Enter</kbd></li>
+      <li>자음이 아니라 <b>모음이 울리기 시작할 때</b> 누른다. <kbd>Esc</kbd> 멈춤, <kbd>Backspace</kbd> 방금 찍은 것 취소</li>
+      <li>한 번 다 찍었으면 "두 번째로 찍기"를 켜고 처음부터 다시 찍는다. 두 번의 평균이 된다</li>
+      <li>"딱 소리"를 켜고 들어 보며 확인한다. 모두 조금씩 늦거나 이르면 "전체 밀기"로 고친다</li>
+      <li>노트는 음절에서 만든 뒤, 한 글자에 음이 여럿인 곳을 <kbd>S</kbd>로 나누고 음높이를 듣고 고친다</li>
+      <li>멈춘 상태에서 표시를 끌어서 옮긴다. <kbd>←</kbd><kbd>→</kbd> 5ms, <kbd>↑</kbd><kbd>↓</kbd> 노트 반음, <kbd>L</kbd> 줄 첫 음절 바꾸기, <kbd>Delete</kbd> 지우기, <kbd>Ctrl</kbd>+<kbd>Z</kbd> 되돌리기</li>
+    </ul>
+  </section>
+  <section><h2>다시 볼 곳</h2><ul id="problems"></ul></section>
+</main>
+<script type="module" src="/player/mark.js"></script>
+</body>
+</html>

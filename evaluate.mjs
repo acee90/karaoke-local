@@ -4,6 +4,8 @@
 //   node evaluate.mjs                 # songs/ 아래 모든 곡
 //   node evaluate.mjs songs/<곡폴더>
 //   node evaluate.mjs songs/<곡폴더> --chart 백업.json   # 다른 차트 파일로 평가
+//   node evaluate.mjs --save 전.json          # 결과를 파일로 남김
+//   node evaluate.mjs --compare 전.json       # 남겨 둔 결과와 비교
 //
 // 지표 (괄호 안은 판단 근거가 되는 자료):
 //   덮임      보컬 소리가 나는 시간 중 노트가 있는 비율 (보컬 음량)            높을수록 좋음
@@ -20,12 +22,16 @@
 //   대조군    일부러 틀리게 넣었을 때의 자가점수. 올라가면 채점이 너그러워진 것  낮을수록 좋음
 //             (3반음 높게 / 0.5초 늦게 / 노래 없이 반주만)
 //
-// 자가점수가 98점 미만이거나 대조군이 상한을 넘는 곡이 있으면 종료 코드 1로 끝난다.
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+// 곡 폴더에 사람이 표시한 정답 구간(truth.json, 형식은 metrics.mjs)이 있으면 노트·줄·음절 시작 오차와
+// 박 검출 F값도 잰다. 위 지표와 달리 노트를 만든 방식과 무관한 기준이다.
+//
+// 자가점수나 노트점수가 98점 미만이거나 대조군이 상한을 넘는 곡이 있으면 종료 코드 1로 끝난다.
+import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detectPitch, rmsDb, freqToMidi, prepareNotes, Scorer } from './player/pitch.js';
+import { truthMetrics } from './metrics.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const SR = 48000, HOP = 0.01, WIN = 2048;
@@ -151,8 +157,10 @@ function evaluate(dir, chartPath = join(dir, 'chart.json')) {
     late: scoreFrames(sung, notes, curve, { delay: 0.5 }).score,
     inst: scoreFrames(detectFrames(decode(join(dir, 'instrumental.ogg'))), notes, curve).score,
   };
+  const truthPath = join(dir, 'truth.json');
+  const truth = existsSync(truthPath) ? truthMetrics(chart, JSON.parse(readFileSync(truthPath, 'utf8'))) : null;
   return {
-    title: chart.title,
+    title: chart.title, truth,
     notes: notes.length,
     medianDur: durs.length ? durs[durs.length >> 1] : 0,
     short: notes.filter((x) => x.d < 0.2).length,
@@ -168,9 +176,16 @@ function evaluate(dir, chartPath = join(dir, 'chart.json')) {
 
 const args = process.argv.slice(2);
 // --chart <파일>: 곡 폴더의 chart.json 대신 다른 차트(예: 백업본)를 평가
-let chartOverride;
-const ci = args.indexOf('--chart');
-if (ci >= 0) [, chartOverride] = args.splice(ci, 2);
+const option = (name) => {
+  const i = args.indexOf(name);
+  if (i < 0) return undefined;
+  const [, value] = args.splice(i, 2);
+  if (!value) { console.error(`${name} 뒤에 파일 이름이 필요합니다.`); process.exit(1); }
+  return value;
+};
+const chartOverride = option('--chart'), savePath = option('--save'), comparePath = option('--compare');
+// 오래 걸리는 평가 전에 읽어서, 파일이 없으면 바로 멈춘다
+const before = comparePath ? JSON.parse(readFileSync(comparePath, 'utf8')) : null;
 const songsDir = process.env.KARAOKE_SONGS || join(ROOT, 'songs');
 const dirs = args.length ? args
   : readdirSync(songsDir).map((d) => join(songsDir, d)).filter((d) => existsSync(join(d, 'chart.json')));
@@ -180,11 +195,25 @@ if (!dirs.length) {
   process.exit(1);
 }
 
+// 비교할 지표: [이름, 값 꺼내기, 좋아지는 방향(+1/-1), 소수 자리]
+const COMPARED = [
+  ['자가점수', (r) => r.score, 1, 2], ['노트점수', (r) => r.noteScore, 1, 2],
+  ['덮임 %', (r) => r.coverage, 1, 1], ['유령 초', (r) => r.ghostSec, -1, 1], ['끊김', (r) => r.breaks, -1, 0],
+  ['3반음 높게', (r) => r.control.shifted, -1, 1], ['0.5초 늦게', (r) => r.control.late, -1, 1], ['반주만', (r) => r.control.inst, -1, 1],
+  ['노트 시작 검출 %', (r) => r.truth?.noteOnset?.recall, 1, 1], ['노트 시작 정밀도 %', (r) => r.truth?.noteOnset?.precision, 1, 1],
+  ['음절 후보 검출 %', (r) => r.truth?.onset?.recall, 1, 1], ['음절 후보 정밀도 %', (r) => r.truth?.onset?.precision, 1, 1],
+  ['줄 시작 오차 ms', (r) => r.truth?.line?.errorMs, -1, 0],
+  ['음절 시작 오차 ms', (r) => r.truth?.syllable?.errorMs, -1, 0], ['박 F값', (r) => r.truth?.beat?.f, 1, 2],
+];
+const results = {};
+const num = (x, d = 0) => (x == null ? '-' : x.toFixed(d));
+
 const failures = [];
 // 98점에 조금 못 미치는 점수가 반올림되어 98.0으로 보이지 않게 버림한다
 const floor1 = (x) => (Math.floor(x * 10) / 10).toFixed(1);
 for (const dir of dirs) {
   const r = evaluate(dir, chartOverride);
+  results[basename(dir)] = r;
   console.log(`\n■ ${r.title}`);
   console.log(`  노트 ${r.notes}개 (중앙 길이 ${r.medianDur.toFixed(2)}초, 0.2초 미만 ${r.short}개)`);
   console.log(`  덮임 ${r.coverage.toFixed(1)}%   유령 ${r.ghostSec.toFixed(1)}초   끊김 ${r.breaks}회`);
@@ -194,17 +223,46 @@ for (const dir of dirs) {
       + (r.onGrid != null ? `   16분 격자 ${r.onGrid.toFixed(0)}% (우연 ${r.gridChance.toFixed(0)}%, BPM ${r.bpm})` : ''));
   }
   console.log(`  자가점수 ${floor1(r.score)}점 (Perfect ${r.perfect} / Good ${r.good} / Miss ${r.miss})`);
-  console.log(`  노트점수 ${floor1(r.noteScore)}점 (Miss ${r.noteMiss})${r.noteScore < MIN_SCORE ? `   목표 ${MIN_SCORE}점 미달` : ''}`);
+  console.log(`  노트점수 ${floor1(r.noteScore)}점 (Miss ${r.noteMiss})`);
   const c = r.control;
   console.log(`  대조군   3반음 높게 ${c.shifted.toFixed(1)}   0.5초 늦게 ${c.late.toFixed(1)}   반주만 ${c.inst.toFixed(1)}`
     + `   (상한 ${MAX_CONTROL.shifted} / ${MAX_CONTROL.late} / ${MAX_CONTROL.inst})`);
 
+  if (r.truth) {
+    const { noteOnset: n, onset: o, line, syllable: y, beat } = r.truth;
+    if (n) console.log(`  [정답 구간] 노트 시작 검출 ${num(n.recall)}% (정밀도 ${num(n.precision)}%), 평균 오차 ${num(n.errorMs)}ms`);
+    if (o) console.log(`  [정답 구간] 음절 시작 후보 검출 ${num(o.recall)}% (정밀도 ${num(o.precision)}%), 평균 오차 ${num(o.errorMs)}ms`);
+    if (line) console.log(`  [정답 구간] 줄 시작 오차 중앙값 ${num(line.errorMs)}ms (${line.matched}/${line.total}줄)`);
+    if (y) {
+      console.log(`  [정답 구간] 음절 시작 오차 중앙값 ${num(y.errorMs)}ms, 100ms 이내 ${num(y.within100)}%, 300ms 이내 ${num(y.within300)}%`
+        + ` (음절 수가 맞는 ${y.lines}/${y.totalLines}줄)`);
+    }
+    if (beat) console.log(`  [정답 구간] 박 F값 ${num(beat.f, 2)}, 빠르기 배율 ${num(beat.ratio, 2)}`);
+  }
+
+  if (before) {
+    const old = before[basename(dir)];
+    if (!old) console.log('  [비교] 이전 결과에 없는 곡');
+    else {
+      const changes = COMPARED.flatMap(([name, get, dir_, d]) => {
+        const a = get(old), b = get(r);
+        if (a == null || b == null || a.toFixed(d) === b.toFixed(d)) return [];
+        return [`    ${(b - a) * dir_ > 0 ? '좋아짐' : '나빠짐'}  ${name} ${a.toFixed(d)} -> ${b.toFixed(d)}`];
+      });
+      console.log(changes.length ? `  [비교]\n${changes.join('\n')}` : '  [비교] 달라진 지표 없음');
+    }
+  }
+
   // !(a >= b) 꼴: 점수가 NaN이어도 실패로 잡는다
-  if (!(r.score >= MIN_SCORE)) failures.push(`${r.title}: 자가점수 ${floor1(r.score)}점 (${MIN_SCORE}점 이상이어야 함)`);
+  for (const [name, x] of [['자가점수', r.score], ['노트점수', r.noteScore]]) {
+    if (!(x >= MIN_SCORE)) failures.push(`${r.title}: ${name} ${floor1(x)}점 (${MIN_SCORE}점 이상이어야 함)`);
+  }
   for (const [k, name] of [['shifted', '3반음 높게'], ['late', '0.5초 늦게'], ['inst', '반주만']]) {
     if (!(c[k] <= MAX_CONTROL[k])) failures.push(`${r.title}: 대조군 "${name}" ${c[k].toFixed(1)}점 (상한 ${MAX_CONTROL[k]}점)`);
   }
 }
+
+if (savePath) writeFileSync(savePath, `${JSON.stringify(results, null, 2)}\n`);
 
 if (failures.length) {
   console.error(`\n기준 미달 ${failures.length}건`);

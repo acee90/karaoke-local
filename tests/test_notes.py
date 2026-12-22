@@ -3,6 +3,7 @@ import unittest
 
 import numpy as np
 
+import cases
 import synth
 import convert
 import lyrics
@@ -11,12 +12,12 @@ import lyrics
 class NotesTest(unittest.TestCase):
     def test_합성곡의_정답_노트를_되찾는다(self):
         vocals, _, pitch = synth.render()
-        _, notes = synth.make_notes(vocals, pitch)
+        _, notes, _ = synth.make_notes(vocals, pitch)
         truth = synth.melody()
         self.assertEqual([n["midi"] for n in notes], [m for _, _, m in truth])
         for n, (t, d, _) in zip(notes, truth):
-            # 자음은 앞뒤 노트 중 한쪽에 붙으므로 그 길이만큼은 어긋날 수 있다
-            self.assertAlmostEqual(n["t"], t, delta=synth.CONSONANT + 0.03)
+            self.assertAlmostEqual(n["t"], t, delta=0.02)
+            # 자음은 앞 노트에 붙으므로 끝은 그 길이만큼 늦을 수 있다
             self.assertAlmostEqual(n["t"] + n["d"], t + d, delta=synth.CONSONANT + 0.03)
 
     def test_자음_구간은_노트가_되지_않는다(self):
@@ -26,6 +27,30 @@ class NotesTest(unittest.TestCase):
         reliable[50:80] = np.nan
         notes = convert.segment_notes(f0, reliable=reliable)
         self.assertEqual([n["midi"] for n in notes], [60, 67])
+
+
+class CasesTest(unittest.TestCase):
+    def test_어려운_경우도_목표에_닿는다(self):
+        for name in cases.CASES:
+            for kind, r in cases.measure(name).items():
+                with self.subTest(name, kind=kind):
+                    self.assertTrue(cases.reached(r), r)
+
+
+class RulesTest(unittest.TestCase):
+    def test_조율이_벗어난_곡도_같은_노트가_된다(self):
+        vocals, _, pitch = synth.render()
+        want = [m for _, _, m in synth.melody()]
+        for shift in (-0.4, 0.4):
+            _, notes, _ = synth.make_notes(vocals, pitch + shift)
+            self.assertEqual([n["midi"] for n in notes], want, shift)
+
+    def test_조성이_불확실하면_경과음을_지우지_않는다(self):
+        note = lambda t, d, m: {"t": t, "d": d, "midi": m, "pitch": float(m), "v": d}
+        notes = [note(0, 0.5, 60), note(0.5, 0.15, 61), note(0.65, 0.5, 62)]
+        for confidence, want in ((0.9, 2), (0.5, 3)):
+            key = {"tonic": "C", "mode": "major", "confidence": confidence}
+            self.assertEqual(len(convert.apply_music_rules(notes, {"bpm": 120}, key)), want)
 
 
 class LyricsTest(unittest.TestCase):
