@@ -33,6 +33,7 @@ SNAP_S = 0.5               # 줄 시작을 옮기는 범위 (초)
 LOW_CONFIDENCE = 6.0
 # 단어 시각을 쓰는 기준. 가사 DB에 단어 시각이 있는 두 곡을 재 보니 하나는 0.4쯤이고, 하나는 0.1 남짓이었다(단어가 몇 초씩 어긋난 줄이 있다).
 WORDS_FIT = 0.3
+SURE_P = 0.25              # 정렬 모델이 가사 DB와 혼자 크게 다를 때, 글자 확률 평균이 이보다 높으면 모델을 믿는다
 _TS = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
 _WORD_TS = re.compile(r"<(\d+):(\d+(?:\.\d+)?)>")
 
@@ -318,17 +319,85 @@ def line_end(t: float, nxt: float, count: int, notes: list[dict], onsets: list[f
     return min(nxt, max(end + 0.2, t + 0.2 * count))
 
 
-def build_lines(entries: list[Entry], offsets: list[float], notes: list[dict],
-                onsets: list[float]) -> list[dict]:
-    """화면에 띄울 줄: 시작(t), 끝(e), 가사. 단어 시각이 있으면 words도 넣는다."""
+def trust_aligned(starts: list[float], aligned: list[dict | None], manual: bool) -> list[bool]:
+    """줄마다 정렬 모델(align.py)의 시각을 쓸지.
+
+    가사 DB와 모델은 서로 모르는 채로 시각을 낸다. 절반 넘는 줄에서 둘이 맞으면 가사와 노래가 맞는
+    것이므로 더 세밀한 모델을 쓴다. 1초 넘게 다른 줄은 둘 중 하나가 틀린 것이다: 모델은 코러스가
+    겹친 줄에서 가끔 한 줄씩 틀리고, 가사 DB는 어느 지점부터 이어서 틀린다.
+    """
+    gap = [a["at"][0][0] - t if a else None for a, t in zip(aligned, starts)]
+    known = [abs(g) for g in gap if g is not None]
+    if not known or sum(g <= 0.5 for g in known) < 0.5 * len(known):
+        return [False] * len(starts)
+    use = []
+    for i, g in enumerate(gap):
+        if g is None or abs(g) <= 1.0:
+            use.append(g is not None)
+            continue
+        near = [gap[j] for j in (i - 1, i + 1) if 0 <= j < len(gap) and gap[j] is not None]
+        together = any(abs(x) > 1.0 and (x > 0) == (g > 0) for x in near)
+        use.append(not manual and (together or aligned[i]["p"] >= SURE_P))
+    # 섞어 쓰다 앞뒤가 뒤바뀐 곳은 모델을 따른다. 모델의 시각끼리는 늘 순서가 맞는다
+    if not manual:
+        for _ in use:
+            t = [a["at"][0][0] if u else x for a, u, x in zip(aligned, use, starts)]
+            bad = next((j for i in range(1, len(t)) if t[i] <= t[i - 1] + 0.1
+                        for j in (i, i - 1) if not use[j] and aligned[j]), None)
+            if bad is None:
+                break
+            use[bad] = True
+    return use
+
+
+def snap_anchors(at: list, onsets: list[float]) -> list:
+    """글자 시각을 0.15초 안의 음절 시작점에 붙인다.
+
+    모델은 어느 글자인지는 알지만 시각이 20ms 칸이고 조금씩 흔들린다. 음절 시작점은 그 반대다.
+    """
+    out = []
+    for t, k in at:
+        near = min(onsets, key=lambda o: abs(o - t), default=t)
+        for x in (near if abs(near - t) <= 0.15 else t, t):
+            if not out or x > out[-1][0] + 0.04:
+                out.append([round(x, 2), k])
+                break
+    return out
+
+
+def sung_end(last: float, nxt: float, notes: list[dict]) -> float:
+    """마지막 글자의 소리가 이어지다 끝나는 곳."""
+    end = last + 0.3
+    for n in notes:
+        if n["t"] + n["d"] <= last or n["t"] >= nxt - 0.05:
+            continue
+        if n["t"] > end + 0.05:
+            break
+        end = max(end, n["t"] + n["d"])
+    return min(nxt, end + 0.2)
+
+
+def build_lines(entries: list[Entry], offsets: list[float], notes: list[dict], onsets: list[float],
+                aligned: list[dict | None] | None = None, manual: bool = False) -> list[dict]:
+    """화면에 띄울 줄: 시작(t), 끝(e), 가사, 있으면 단어(한글은 글자) 시각 words."""
     idx = [i for i, e in enumerate(entries) if e.text]
     raw = [entries[i].t + off for i, off in zip(idx, offsets)]
     starts = snap_lines(raw, notes, onsets)
     use_words = words_fit(entries, offsets, onsets) >= WORDS_FIT
+    aligned = aligned or [None] * len(idx)
+    use = trust_aligned(starts, aligned, manual)
+    marks = [snap_anchors(a["at"], onsets) if u else None for a, u in zip(aligned, use)]
+    starts = [m[0][0] if m else t for m, t in zip(marks, starts)]
     lines = []
     for k, i in enumerate(idx):
         t = starts[k]
         nxt = starts[k + 1] if k + 1 < len(idx) else t + 8.0
+        if marks[k]:
+            e = sung_end(aligned[k]["last"], nxt, notes)
+            line = {"t": round(t, 2), "e": round(max(e, t + 0.5), 2), "text": entries[i].text}
+            line["words"] = [[t, 0], *marks[k][1:]]   # 첫 글자를 못 읽었어도 줄 처음부터
+            lines.append(line)
+            continue
         if i + 1 < len(entries) and not entries[i + 1].text:   # 빈 줄 = 여기서 줄이 끝난다
             nxt = min(nxt, max(t + 0.5, entries[i + 1].t + offsets[k]))
         e = line_end(t, nxt, count_syllables(entries[i].text), notes, onsets)
@@ -362,7 +431,28 @@ def place(ly: dict, chart: dict, offset: float | None = None) -> None:
     if len(set(offsets)) > 1:   # 중간에 이동량이 바뀐 곡: 몇 번째 줄부터 얼마
         ly["offsets"] = [[i, o] for i, o in enumerate(offsets) if i == 0 or o != offsets[i - 1]]
     ly["lines"] = build_lines(entries, offsets, chart["notes"],
-                              chart.get("onsets") or [x["t"] for x in chart["notes"]])
+                              chart.get("onsets") or [x["t"] for x in chart["notes"]],
+                              ly.get("aligned"), bool(ly.get("manual")))
+
+
+def add_alignment(chart: dict, vocals: Path) -> str:
+    """정렬 모델로 글자 시각을 재서 가사에 반영한다. 기록에 남길 말을 돌려준다.
+
+    잰 값은 노트와 무관하므로 chart에 그대로 남겨, renote.py가 모델을 다시 돌리지 않게 한다.
+    """
+    import align
+    ly = chart["lyrics"]
+    texts = [e[1] for e in ly["source_lines"] if e[1]]
+    try:
+        got = align.align(vocals, texts)
+    except (OSError, ImportError) as e:   # 모델을 못 받아도 줄 단위 가사는 쓸 수 있다
+        return f"글자 시각 못 잼 (정렬 모델을 쓸 수 없음: {e})"
+    if got is None:
+        return "글자 시각 없음 (한국어와 영어 가사만 잴 수 있음)"
+    ly["aligned"] = got
+    place(ly, chart)
+    used = sum(bool(a) and "words" in l for a, l in zip(got, ly["lines"]))
+    return f"글자 시각 {used}/{len(texts)}줄"
 
 
 def replace_lines(chart: dict) -> None:
@@ -418,6 +508,7 @@ def main() -> int:
     ap.add_argument("song", help="곡 폴더 (songs/<곡이름>)")
     ap.add_argument("--query", help="검색어 (기본: 곡 제목에서 자동 생성)")
     ap.add_argument("--file", help="직접 가진 LRC 파일")
+    ap.add_argument("--no-align", action="store_true", help="정렬 모델로 글자 시각을 재지 않음")
     ap.add_argument("--offset", type=float, help="가사를 이만큼(초) 늦춘다. 생략하면 자동 싱크")
     args = ap.parse_args()
 
@@ -438,9 +529,13 @@ def main() -> int:
               "--query \"가수 제목\" 으로 다시 시도하거나 --file 로 LRC 파일을 지정하세요.",
               file=sys.stderr)
         return 1
+    timing = ""
+    if not args.no_align:
+        print("글자 시각 재는 중 (1~2분, 처음에는 모델도 받음)...")
+        timing = "\n  " + add_alignment(chart, path.parent / "vocals.ogg")
     path.write_text(json.dumps(chart, ensure_ascii=False), encoding="utf-8")
     who = f"{ly.get('artist')} - {ly.get('track')}" if ly["source"] == "lrclib" else args.file
-    print(f"{who}: {describe(ly)}")
+    print(f"{who}: {describe(ly)}{timing}")
     return 0
 
 

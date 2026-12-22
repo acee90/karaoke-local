@@ -609,6 +609,7 @@ def main() -> int:
     ap.add_argument("--video", action="store_true", help="영상도 저장 (플레이어는 쓰지 않음)")
     ap.add_argument("--lyrics-query", help="가사 검색어 (기본: 제목에서 자동 생성)")
     ap.add_argument("--no-lyrics", action="store_true", help="가사를 찾지 않음")
+    ap.add_argument("--no-align", action="store_true", help="정렬 모델로 글자 시각을 재지 않음")
     args = ap.parse_args()
 
     for tool in ("ffmpeg", "ffprobe"):
@@ -699,6 +700,9 @@ def main() -> int:
             ly = lyrics.attach(chart, args.lyrics_query)
             lyric_msg = (lyrics.describe(ly) if ly
                          else "가사 못 찾음 (uv run lyrics.py 곡폴더 --query \"가수 제목\" 으로 다시 시도)")
+            if ly and not args.no_align:
+                log("글자 시각 재는 중...")
+                lyric_msg += "\n  " + lyrics.add_alignment(chart, outdir / "vocals.ogg")
         except OSError as e:
             lyric_msg = f"가사 검색 실패: {e}"
 

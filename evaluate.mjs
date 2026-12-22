@@ -13,6 +13,7 @@
 //   끊김      소리는 이어지는데 노트 사이가 벌어진 횟수 (보컬 음량)             0에 가까울수록 좋음
 //   가사밖    가사 줄이 없는 구간에 놓인 노트 시간 (가사 DB)                   낮을수록 좋음
 //   빈줄      노트가 하나도 없는 가사 줄 수 (가사 DB)                         0이 좋음
+//   글자-노트 음절을 부르기 시작할 때 노트가 있는 비율 (가사·정렬 모델)        높을수록 좋음
 //   음계 안   조성의 음계에 속하는 노트 시간 비율 (조성)                       대체로 높을수록 자연스러움
 //   도약      이어진 두 노트가 한 옥타브 넘게 뛰는 횟수 (선율 상식)             적을수록 자연스러움
 //   16분 격자 노트 시작이 16분음표 격자에 놓인 비율 (박자)                     우연 확률보다 높아야 함
@@ -31,6 +32,7 @@ import { execFileSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analysisWindow, analyzeFrame, rmsDb, prepareNotes, Scorer } from './player/pitch.js';
+import { prepareLine } from './player/lyrics.js';
 import { truthMetrics } from './metrics.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -110,12 +112,15 @@ function evaluate(dir, chartPath = join(dir, 'chart.json')) {
   }
 
   const lines = chart.lyrics?.lines ?? null;
-  let outside = null, emptyLines = null;
+  let outside = null, emptyLines = null, sungSyllables = null;
   if (lines) {
     const lineMask = new Uint8Array(n);
     for (const l of lines) lineMask.fill(1, Math.max(0, Math.round((l.t - 0.5) / HOP)), Math.min(n, Math.round((l.e + 0.5) / HOP)));
     outside = 0;
     for (let i = 0; i < n; i++) if (noteMask[i] && !lineMask[i]) outside++;
+    // 음절 시작이 0.1초 안에서 노트에 걸치는가. 낮으면 노트가 빠졌거나 가사 시각이 틀렸다
+    const starts = lines.flatMap((l) => prepareLine(l, chart).syllables);
+    sungSyllables = starts.length ? (100 * starts.filter((t) => notes.some((x) => t >= x.t - 0.1 && t <= x.t + x.d + 0.1)).length) / starts.length : null;
     emptyLines = lines.filter((l) => !notes.some((x) => x.t < l.e && x.t + x.d > l.t)).length;
   }
 
@@ -167,7 +172,7 @@ function evaluate(dir, chartPath = join(dir, 'chart.json')) {
     ghostSec: ghost * HOP,
     breaks,
     outsideSec: outside == null ? null : outside * HOP,
-    emptyLines,
+    emptyLines, sungSyllables,
     score: s.score, perfect: s.perfect, good: s.good, miss: s.miss, noteScore: ns.score, noteMiss: ns.miss, control,
     inScale, leaps, onGrid, gridChance, bpm: chart.tempo?.bpm, key: chart.key,
   };
@@ -201,6 +206,7 @@ const COMPARED = [
   ['3반음 높게', (r) => r.control.shifted, -1, 1], ['0.5초 늦게', (r) => r.control.late, -1, 1], ['반주만', (r) => r.control.inst, -1, 1],
   ['노트 시작 검출 %', (r) => r.truth?.noteOnset?.recall, 1, 1], ['노트 시작 정밀도 %', (r) => r.truth?.noteOnset?.precision, 1, 1],
   ['음절 후보 검출 %', (r) => r.truth?.onset?.recall, 1, 1], ['음절 후보 정밀도 %', (r) => r.truth?.onset?.precision, 1, 1],
+  ['글자-노트 %', (r) => r.sungSyllables, 1, 1],
   ['줄 시작 오차 ms', (r) => r.truth?.line?.errorMs, -1, 0],
   ['음절 시작 오차 ms', (r) => r.truth?.syllable?.errorMs, -1, 0], ['박 F값', (r) => r.truth?.beat?.f, 1, 2],
 ];
@@ -216,7 +222,7 @@ for (const dir of dirs) {
   console.log(`\n■ ${r.title}`);
   console.log(`  노트 ${r.notes}개 (중앙 길이 ${r.medianDur.toFixed(2)}초, 0.2초 미만 ${r.short}개)`);
   console.log(`  덮임 ${r.coverage.toFixed(1)}%   유령 ${r.ghostSec.toFixed(1)}초   끊김 ${r.breaks}회`);
-  if (r.outsideSec != null) console.log(`  가사밖 ${r.outsideSec.toFixed(1)}초   빈줄 ${r.emptyLines}개`);
+  if (r.outsideSec != null) console.log(`  가사밖 ${r.outsideSec.toFixed(1)}초   빈줄 ${r.emptyLines}개   글자-노트 ${r.sungSyllables?.toFixed(1) ?? '-'}%`);
   if (r.inScale != null) {
     console.log(`  음계 안 ${r.inScale.toFixed(1)}% (${r.key.tonic} ${r.key.mode})   옥타브 넘는 도약 ${r.leaps}회`
       + (r.onGrid != null ? `   16분 격자 ${r.onGrid.toFixed(0)}% (우연 ${r.gridChance.toFixed(0)}%, BPM ${r.bpm})` : ''));
