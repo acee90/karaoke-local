@@ -51,6 +51,7 @@ GPU 없는 PC에서 곡 길이만큼(4분 곡에 약 5분) 걸린다. 주요 옵
 | `--title` | 곡 제목 (기본: 영상 제목) |
 | `--lyrics-query "가수 제목"` | 가사 검색어를 직접 지정 |
 | `--no-lyrics` | 가사를 찾지 않음 |
+| `--overwrite` | 같은 제목의 곡이 이미 있을 때 덮어씀 (없으면 멈춤) |
 | `--separator htdemucs_ft` | 더 깨끗한 분리 (약 4배 느림) |
 | `--pitch-model tiny` | 더 빠른 음높이 추출 (덜 정확) |
 | `--video` | 영상도 저장 (플레이어는 쓰지 않음) |
@@ -91,7 +92,7 @@ uv run serve.py
 scripts/sync-songs.sh
 ```
 
-곡 저장소를 `songs/`로 내려받거나 최신으로 맞춘다. 새로 변환한 곡은 `scripts/sync-songs.sh push`로 올린다.
+곡 저장소를 `songs/`로 내려받거나 최신으로 맞춘다. 새로 변환한 곡은 `scripts/sync-songs.sh push`로 올린다. 곡을 먼저 변환해서 `songs/`에 이미 파일이 있어도 된다. 있던 파일은 덮어쓰지 않고 곡 저장소에 연결하며, 내용이 다른 파일이 겹치면 목록을 보여주고 멈춘다.
 
 | 환경 변수 | 뜻 |
 |---|---|

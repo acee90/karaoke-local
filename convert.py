@@ -491,6 +491,7 @@ def main() -> int:
     ap.add_argument("--title", help="곡 제목 (기본: 영상 제목/파일 이름)")
     ap.add_argument("--out", default=os.environ.get("KARAOKE_SONGS") or "songs",
                     help="곡 폴더들이 들어갈 위치 (기본: KARAOKE_SONGS 환경 변수 또는 songs)")
+    ap.add_argument("--overwrite", action="store_true", help="같은 제목의 곡이 있으면 덮어씀")
     ap.add_argument("--separator", default="htdemucs",
                     help="보컬 분리 모델 (htdemucs | htdemucs_ft: 더 깨끗하지만 4배 느림)")
     ap.add_argument("--pitch-model", default="full", choices=["full", "tiny"],
@@ -528,6 +529,17 @@ def main() -> int:
 
         title = args.title or meta["title"] or "song"
         outdir = Path(args.out) / slugify(title)
+        # 제목만 같은 다른 곡(라이브, 커버 등)을 지우지 않도록, 오래 걸리는 분리 전에 멈춘다
+        old = outdir / "chart.json"
+        if old.is_file() and not args.overwrite:
+            try:
+                old_source = json.loads(old.read_text(encoding="utf-8")).get("source")
+            except ValueError:
+                old_source = None
+            print(f"같은 제목의 곡이 이미 있습니다: {outdir} (출처: {old_source or '알 수 없음'})\n"
+                  "다시 변환하려면 --overwrite, 다른 곡이면 --title 로 다른 제목을 지정하세요.",
+                  file=sys.stderr)
+            return 1
         outdir.mkdir(parents=True, exist_ok=True)
 
         log("오디오 디코드 중...")

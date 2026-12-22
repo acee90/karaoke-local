@@ -500,7 +500,10 @@ $('playBtn').onclick = () => (playing ? pause() : play());
 $('micBtn').onclick = enableMic;
 $('keyDown').onclick = () => changeKey(-1);
 $('keyUp').onclick = () => changeKey(1);
-$('songSelect').onchange = (e) => loadSong(e.target.value);
+$('songSelect').onchange = (e) => {
+  e.target.blur();   // 포커스가 남으면 스페이스는 목록을 열고 화살표는 곡을 바꿔 버린다
+  loadSong(e.target.value);
+};
 $('instVol').oninput = (e) => { if (instGain) instGain.gain.value = +e.target.value; };
 $('vocVol').oninput = (e) => { if (vocGain) vocGain.gain.value = +e.target.value; };
 
@@ -521,11 +524,15 @@ $('seek').onchange = (e) => { tick.seeking = false; seekTo(+e.target.value); };
 $('resClose').onclick = () => { $('result').close(); seekTo(0); };
 
 document.addEventListener('keydown', (e) => {
-  if (e.target.matches('input, select') || (e.target.matches('button') && e.code === 'Space')) return;
+  // 포커스된 조작 요소가 스스로 쓰는 키는 넘겨준다. 슬라이더는 스페이스를 쓰지 않고,
+  // 재생 위치 슬라이더의 화살표는 0.1초씩이라 5초 이동으로 바꾼다.
+  const el = e.target;
+  if (el.matches('select') || (el.matches('button') && e.code === 'Space')) return;
+  if (el.matches('input') && el !== $('seek') && e.code !== 'Space') return;
   if ($('result').open || !song) return;
   if (e.code === 'Space') { e.preventDefault(); playing ? pause() : play(); }
-  else if (e.code === 'ArrowLeft') seekTo(songTime() - 5);
-  else if (e.code === 'ArrowRight') seekTo(songTime() + 5);
+  else if (e.code === 'ArrowLeft') { e.preventDefault(); seekTo(songTime() - 5); }
+  else if (e.code === 'ArrowRight') { e.preventDefault(); seekTo(songTime() + 5); }
 });
 
 if (SELFTEST) {
