@@ -138,16 +138,21 @@ function seekTo(t) {
 function finish() {
   pause();
   pausedAt = song.chart.duration;
-  const s = scorer.summary(true);
+  scorer.finish();
+  const s = scorer.summary();
   $('resScore').textContent = Math.round(s.score);
   $('resPerfect').textContent = s.perfect;
   $('resGood').textContent = s.good;
   $('resMiss').textContent = s.miss;
   $('resCombo').textContent = s.maxCombo;
   const b = Math.round(s.biasCents);
-  $('resNote').textContent = !micOn && !SELFTEST ? '마이크가 꺼져 있어 채점되지 않았습니다.'
+  const judged = s.perfect + s.good + s.miss;
+  const note = !micOn && !SELFTEST ? '마이크가 꺼져 있어 채점되지 않았습니다.'
+    : !judged ? '채점한 노트가 없습니다.'
     : Math.abs(b) < 10 ? '음정이 전체적으로 잘 맞았습니다.'
     : b > 0 ? `전체적으로 약 ${b}센트 높게 불렀습니다.` : `전체적으로 약 ${-b}센트 낮게 불렀습니다.`;
+  $('resNote').textContent = note
+    + (judged && s.skipped ? ` 건너뛴 노트 ${s.skipped}개는 점수에서 뺐습니다.` : '');
   $('result').showModal();
 }
 
@@ -159,9 +164,7 @@ function applyNotes(keepScore = false) {
   scorer = new Scorer(song.notes, { hop: song.chart.f0.hop, midi: song.chart.f0.midi, key: song.key });
   if (keepScore && old && old.notes.length === song.notes.length) {
     // 키만 바뀐 경우: 노트 순서가 같으므로 지금까지의 판정을 이어받는다
-    scorer.result = old.result.slice();
-    scorer.credit.set(old.credit);
-    Object.assign(scorer, { maxCombo: old.maxCombo, diffSum: old.diffSum, diffN: old.diffN });
+    scorer.copyFrom(old);
   }
   scorer.resetFrom(pausedAt);
   trail = [];
@@ -480,7 +483,7 @@ function tick() {
     if (!tick.seeking) $('seek').value = t;
     $('time').textContent = `${fmtTime(t)} / ${fmtTime(song.chart.duration)}`;
     if (scorer) {
-      const s = scorer.summary(false);
+      const s = scorer.summary();
       const any = s.perfect + s.good + s.miss > 0;
       $('score').textContent = any ? s.score.toFixed(0) : '--';
       $('combo').textContent = scorer.combo;

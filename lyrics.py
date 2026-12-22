@@ -89,7 +89,10 @@ def auto_offset(starts: list[float], notes: list[dict], search_s: float = 8.0) -
 
 
 def build_lines(entries: list[tuple[float, str]], notes: list[dict], offset: float) -> list[dict]:
-    """줄마다 시작(t)과 끝(e). 끝은 그 줄 마지막 음이 끝나는 곳."""
+    """줄마다 시작(t)과 끝(e). 끝은 그 줄 마지막 음이 끝나는 곳.
+
+    LRC의 빈 줄(줄 끝 표시)은 앞줄의 stop으로 남긴다. 노트를 다시 만들 때 필요하다.
+    """
     lines = []
     for i, (t, text) in enumerate(entries):
         if not text:
@@ -98,8 +101,21 @@ def build_lines(entries: list[tuple[float, str]], notes: list[dict], offset: flo
         nxt = entries[i + 1][0] + offset if i + 1 < len(entries) else t + 8.0
         ends = [n["t"] + n["d"] for n in notes if t - 0.15 <= n["t"] < nxt - 0.05]
         e = min(nxt, max(ends) + 0.2) if ends else min(nxt, t + 6.0)
-        lines.append({"t": round(t, 2), "e": round(max(e, t + 0.5), 2), "text": text})
+        line = {"t": round(t, 2), "e": round(max(e, t + 0.5), 2), "text": text}
+        if i + 1 < len(entries) and not entries[i + 1][1]:
+            line["stop"] = round(nxt, 2)
+        lines.append(line)
     return lines
+
+
+def lines_to_entries(lines: list[dict]) -> list[tuple[float, str]]:
+    """build_lines의 역: 저장된 줄 -> [(초, 가사)]. stop은 빈 줄로 되돌린다."""
+    entries = []
+    for l in lines:
+        entries.append((l["t"], l["text"]))
+        if "stop" in l:
+            entries.append((l["stop"], ""))
+    return entries
 
 
 def attach(chart: dict, query: str | None = None, lrc_text: str | None = None,

@@ -106,14 +106,21 @@ export class Scorer {
 
   setNotes(notes) {
     this.notes = notes;
+    // 기록은 모두 노트별로 둔다. 되감으면 그 뒤 노트의 기록만 지우면 되기 때문
     this.credit = new Float32Array(notes.length);
-    this.result = new Array(notes.length).fill(null);
+    this.result = new Array(notes.length).fill(null);   // null: 아직 안 지나갔거나 건너뛴 노트
+    this.combos = new Uint32Array(notes.length);        // 그 노트까지 이어진 콤보
+    this.diffSum = new Float32Array(notes.length);
+    this.diffN = new Float32Array(notes.length);
     this.idx = 0;
     this.lastT = null;
     this.combo = 0;
-    this.maxCombo = 0;
-    this.diffSum = 0;
-    this.diffN = 0;
+  }
+
+  /** 노트 구성이 같은 다른 채점기의 기록을 이어받는다 (키만 바꿨을 때). */
+  copyFrom(old) {
+    this.result = old.result.slice();
+    for (const k of ['credit', 'combos', 'diffSum', 'diffN']) this[k].set(old[k]);
   }
 
   /** t 이후 구간의 채점을 지운다 (탐색했을 때). */
@@ -122,7 +129,7 @@ export class Scorer {
     let i = 0;
     while (i < notes.length && notes[i].t + notes[i].d <= t) i++;
     for (let j = i; j < notes.length; j++) {
-      this.credit[j] = 0;
+      this.credit[j] = this.combos[j] = this.diffSum[j] = this.diffN[j] = 0;
       this.result[j] = null;
     }
     this.idx = i;
@@ -164,8 +171,8 @@ export class Scorer {
         hit = a <= FULL_TOL ? 1 : a <= HALF_TOL ? 0.5 : 0;
         this.credit[this.idx] += dt * hit;
         if (a <= 2) {
-          this.diffSum += diff * dt;
-          this.diffN += dt;
+          this.diffSum[this.idx] += diff * dt;
+          this.diffN[this.idx] += dt;
         }
       }
     }
@@ -177,18 +184,32 @@ export class Scorer {
     const s = Math.min(1, this.credit[i] / (Math.max(0.08, Math.min(n.d, n.v)) * COVERAGE_FOR_FULL));
     this.result[i] = s;
     const grade = s >= 0.85 ? 'perfect' : s >= 0.4 ? 'good' : 'miss';
-    if (grade === 'miss') this.combo = 0;
-    else this.maxCombo = Math.max(this.maxCombo, ++this.combo);
+    this.combo = grade === 'miss' ? 0 : this.combo + 1;
+    this.combos[i] = this.combo;
     return { index: i, score: s, grade };
   }
 
-  /** 지금까지 지나간 노트 기준(final=false) 또는 곡 전체 기준(final=true) 요약. */
-  summary(final = false) {
-    let num = 0, den = 0, perfect = 0, good = 0, miss = 0;
+  /** 곡이 끝났을 때: 지연 때문에 아직 판정하지 못한 마지막 노트들을 마저 판정한다. */
+  finish() {
+    while (this.idx < this.notes.length) this.finalize(this.idx++);
+  }
+
+  /**
+   * 판정이 끝난 노트 기준 요약. 탐색으로 건너뛴 노트는 부를 기회가 없었으므로 점수에서 빼고,
+   * 일부만 부른 점수임을 알 수 있게 skipped로 센다.
+   */
+  summary() {
+    let num = 0, den = 0, perfect = 0, good = 0, miss = 0, skipped = 0;
+    let maxCombo = 0, diffSum = 0, diffN = 0;
     this.notes.forEach((n, i) => {
-      const r = this.result[i];
-      if (r == null && !final) return;
-      const s = r ?? 0;
+      const s = this.result[i];
+      if (s == null) {
+        if (i < this.idx) skipped++;
+        return;
+      }
+      maxCombo = Math.max(maxCombo, this.combos[i]);
+      diffSum += this.diffSum[i];
+      diffN += this.diffN[i];
       num += s * n.d;
       den += n.d;
       if (s >= 0.85) perfect++;
@@ -197,10 +218,9 @@ export class Scorer {
     });
     return {
       score: den > 0 ? (100 * num) / den : 0,
-      perfect, good, miss,
-      maxCombo: this.maxCombo,
+      perfect, good, miss, skipped, maxCombo,
       // 양수면 전체적으로 높게, 음수면 낮게 부름 (센트)
-      biasCents: this.diffN > 0 ? (100 * this.diffSum) / this.diffN : 0,
+      biasCents: diffN > 0 ? (100 * diffSum) / diffN : 0,
     };
   }
 }
