@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import errno
 import json
+import math
 import mimetypes
 import os
 import subprocess
@@ -26,6 +27,7 @@ PLAYER = ROOT / "player"
 STEMS = {"instrumental": "instrumental.ogg", "vocals": "vocals.ogg"}
 KEY_RANGE = range(-12, 13)
 LOCAL_HOSTS = {"localhost", "127.0.0.1"}
+MAX_TRUTH_BYTES = 1_000_000
 
 mimetypes.add_type("audio/ogg", ".ogg")
 mimetypes.add_type("text/javascript", ".js")
@@ -88,6 +90,26 @@ def shifted_stem(d: Path, stem: str, key: int) -> Path:
             check=True)
         tmp.replace(dst)
     return dst
+
+
+def check_truth(obj) -> str | None:
+    """정답 표시(truth.json, 형식은 metrics.mjs)의 꼴을 본다. 틀리면 이유를 돌려준다."""
+    # bool은 파이썬에서 숫자로 통하고, json.loads는 NaN도 읽는다
+    num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    if not isinstance(obj, dict) or set(obj) - {"segment", "syllables", "lines", "beats", "notes"}:
+        return "알 수 없는 항목이 있습니다"
+    seg = obj.get("segment")
+    if not (isinstance(seg, list) and len(seg) == 2 and all(map(num, seg)) and seg[0] < seg[1]):
+        return "segment가 [시작, 끝]이 아닙니다"
+    for k in ("syllables", "lines", "beats"):
+        v = obj.get(k, [])
+        if not (isinstance(v, list) and all(map(num, v))):
+            return f"{k}가 숫자 목록이 아닙니다"
+    notes = obj.get("notes", [])
+    if not (isinstance(notes, list) and all(
+            isinstance(n, dict) and set(n) == {"t", "d", "midi"} and all(map(num, n.values())) for n in notes)):
+        return "notes의 꼴이 틀렸습니다"
+    return None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -168,6 +190,17 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/":
             return self.send_file(PLAYER / "index.html")
+        if path == "/mark":
+            return self.send_file(PLAYER / "mark.html")
+        if path == "/api/truth":
+            d = song_dir(q.get("song", [""])[0])
+            if d is None:
+                return self.send_json({"error": "없는 곡입니다"}, 404)
+            truth = d / "truth.json"
+            try:
+                return self.send_json(json.loads(truth.read_text(encoding="utf-8")) if truth.is_file() else None)
+            except (OSError, ValueError):
+                return self.send_json({"error": "truth.json을 읽지 못했습니다"}, 500)
         if path == "/api/songs":
             return self.send_json(list_songs())
         if path == "/api/stem":
@@ -198,6 +231,39 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({"error": "not found"}, 404)
 
     do_HEAD = do_GET
+
+    def do_PUT(self):
+        """정답 표시 저장. 서버가 곡 폴더에 쓰는 유일한 요청이고, truth.json만 쓴다."""
+        self.close_connection = True   # 본문을 다 읽지 않고 거절할 수 있으므로 연결을 이어 쓰지 않는다
+        # 다른 사이트가 보낸 요청은 거절한다 (브라우저는 PUT에 항상 Origin을 붙인다)
+        origin = self.headers.get("Origin")
+        if not self.is_local_host() or (origin and origin != f"http://{self.headers.get('Host')}"):
+            return self.send_json({"error": "forbidden"}, 403)
+        url = urlparse(self.path)
+        d = song_dir(parse_qs(url.query).get("song", [""])[0])
+        if url.path != "/api/truth" or d is None:
+            return self.send_json({"error": "not found"}, 404)
+        try:
+            size = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            size = -1
+        if not 0 < size <= MAX_TRUTH_BYTES:
+            return self.send_json({"error": "크기가 이상합니다"}, 400)
+        try:
+            truth = json.loads(self.rfile.read(size))
+        except ValueError:
+            return self.send_json({"error": "JSON이 아닙니다"}, 400)
+        problem = check_truth(truth)
+        if problem:
+            return self.send_json({"error": problem}, 400)
+        # 쓰다가 끊겨도 앞서 저장한 정답이 남도록, 다 쓴 뒤에 바꿔 넣는다
+        tmp = d / ".truth.json.tmp"
+        try:
+            tmp.write_text(json.dumps(truth, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(d / "truth.json")
+        except OSError as e:
+            return self.send_json({"error": f"쓰지 못했습니다: {e.strerror}"}, 500)
+        return self.send_json({"ok": True})
 
 
 def main():
