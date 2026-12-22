@@ -62,13 +62,15 @@ scripts/sync-songs.sh push    # 새 곡이나 다시 만든 차트 올리기
 - `chart.json`의 `onsets`는 음절 시작 후보(초)다. 같은 음이 이어지는 음절은 `notes`에서는 합치고 `onsets`에만 나뉘어 있다. 노트를 음절마다 쪼개면 채점 분모가 바뀌므로 합친 채로 둔다.
 - `chart.json`의 `f0.midi`는 자음 구간을 이어 붙인 곡선이고, 노트의 `v`는 원곡에서 음이 뚜렷했던 시간이다. 채점은 `v`를 분모로 쓴다.
 - **실시간 음정 분석은 AudioWorklet에서 한다** (`player/worklet.js`). 화면 갱신(requestAnimationFrame)에 묶으면 탭이 가려졌을 때 분석이 끊겨 점수가 틀어진다. 분석 결과에는 오디오 시계 시각이 붙어 있고, 채점은 그 시각으로 한다.
-- `player/pitch.js`, `player/lyrics.js`(색 채움·음절), `player/recording.js`(녹음·재채점), `player/marks.js`(정답 표시), `player/trail.js`(점), `player/latency.js`(지연 재기), `player/bleed.js`(스피커 소리 감지)는 브라우저와 Node(평가)에서 함께 쓰는 순수 로직이다. DOM이나 Web Audio에 의존하는 코드를 넣지 않는다.
+- `player/pitch.js`, `player/lyrics.js`(음절 배정·색 채움), `player/recording.js`(녹음·재채점), `player/marks.js`(정답 표시), `player/trail.js`(점), `player/latency.js`(지연 재기), `player/bleed.js`(스피커 소리 감지)는 브라우저와 Node(평가)에서 함께 쓰는 순수 로직이다. DOM이나 Web Audio에 의존하는 코드를 넣지 않는다.
 - 검출기(`detectPitch`)는 주 후보 외에 더 짧은 주기의 대체 후보(`alts`)를 함께 낸다. 화음이 섞인 소리에서 낮은 음을 잘못 고르는 경우 때문이며, 채점은 후보 중 정답에 가장 가까운 것을 쓴다.
 - **재채점(`rescore`)은 플레이어의 채점 과정을 그대로 재현한다.** `app.js`에서 채점기에 영향을 주는 동작(재생, 탐색, 키 변경, 지연 보정, 버리는 프레임 조건)을 고치면 `recording.js`도 함께 고친다.
 - 채점은 옥타브를 접어서 비교한다 (`foldDiff`). 화면의 점(`trail.js`)은 정답이 아니라 직전 음과의 이어짐으로 후보를 고르고, 최근 1초의 대다수가 어긋날 때만 옥타브를 옮긴다. 정답 쪽으로 붙여 그리지 않는다.
 - **지연은 둘로 나뉜다.** `sungTime`(채점, "마이크 지연" = 출력+입력 지연을 잰 값)과 `heardTime`(가사·현재 위치 선, "화면 싱크" = 브라우저가 모르는 출력 지연). 서로 더하지 않는다.
 - 분석 창은 시간(약 43ms)으로 정한다 (`analysisWindow`). 분석은 `analyzeFrame` 하나를 워클릿, 재채점, 평가가 함께 쓴다.
 - 키 변경은 서버가 ffmpeg rubberband로 음원을 만들어 `songs/<곡>/cache/`에 저장한다. 차트의 음높이는 플레이어가 반음 수만큼 더해서 쓴다.
+- 가사는 `lyrics.source_lines`에 가사 DB 시각 그대로, `lyrics.lines`에 노래에 맞춘 결과로 둘 다 남긴다. 맞추는 순서는 전체 이동(`fit_offsets`, 간주에서만 바뀔 수 있음) → 줄 시작을 음절 시작점에(`snap_lines`) → 단어(`words_fit`가 기준을 넘는 곡만)다. `renote.py`는 `source_lines`에서 처음부터 다시 맞춘다.
+- 가사 DB의 단어 시각(`lyricsfile`)은 자동으로 만든 것이 많아 그대로 믿지 않는다. 음절마다의 시각은 `prepareLine`(player/lyrics.js)이 정하고 화면과 평가가 함께 쓴다.
 - `chart.json`은 가사를 다시 붙이면 바뀌므로 서버가 캐시하지 않게 한다. 음원은 캐시한다.
 - 기본 포트는 8766 (이 PC에서 8765는 다른 앱이 쓴다).
 

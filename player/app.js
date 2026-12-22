@@ -1,5 +1,5 @@
 import { midiName, prepareNotes, Scorer, FULL_TOL, HALF_TOL } from './pitch.js';
-import { withNotes, lineProgress } from './lyrics.js';
+import { prepareLine, lineProgress } from './lyrics.js';
 import { Recorder, encodeWav } from './recording.js';
 import { PitchTrail, pitchRange } from './trail.js';
 import { METHODS, measureDelay } from './latency.js';
@@ -312,7 +312,7 @@ function prepareLyrics() {
   song.lines = src.map((l, i) => {
     const first = i === 0 || l.t - src[i - 1].e > GAP;   // 간주 뒤 첫 줄은 다시 윗줄부터
     if (first) block = i;
-    return { ...withNotes(l, song.chart.notes, off), first, slot: (i - block) % 2 };
+    return { ...prepareLine(l, song.chart, off), first, slot: (i - block) % 2 };
   });
   $('songTitle').textContent = song.chart.title;
   shown[0] = shown[1] = null;
@@ -356,7 +356,7 @@ function renderLyrics(now) {
     if (nxt && !nxt.first) show[nxt.slot] = c + 1;
   } else if (nxt) {
     // 전주/간주: 시작 5초 전에 가사를 미리 띄우고 카운트다운
-    const left = nxt.t - now;
+    const left = nxt.start - now;   // 줄이 뜨는 시각이 아니라 첫 음에 맞춰 센다
     if (left <= LEAD) {
       show[0] = c + 1;
       if (L[c + 2] && !L[c + 2].first) show[1] = c + 2;

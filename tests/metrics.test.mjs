@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pair, onsetScore, beatScore, truthMetrics } from '../metrics.mjs';
-import { syllableStarts, syllableTimes, withNotes } from '../player/lyrics.js';
+import { syllableStarts, prepareLine, lineProgress, assignSyllables } from '../player/lyrics.js';
 
 const near = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol, `${a} != ${b}`);
 
@@ -32,11 +32,44 @@ test('음절 수: 한글은 글자, 영어는 모음 덩어리', () => {
   assert.equal(syllableStarts('같은 day').length, 3);
 });
 
-test('음절 시각: 색 채움이 그 글자에 닿는 때', () => {
-  // 0.5초짜리 노트 네 개에 네 글자
-  const notes = [0, 1, 2, 3].map((i) => ({ t: 10 + i * 0.5, d: 0.5 }));
-  const times = syllableTimes(withNotes({ t: 10, e: 12, text: '가나다라' }, notes));
-  times.forEach((t, i) => near(t, 10 + i * 0.5, 0.011));
+test('색 채움: 길게 끄는 끝 음은 한 글자만 차지한다', () => {
+  // 앞 7음절은 0.2초씩, 마지막은 2초. 예전에는 마지막 글자가 시작될 때 41%만 차 있었다
+  const notes = Array.from({ length: 8 }, (_, i) => ({ t: 10 + i * 0.2, d: i === 7 ? 2 : 0.2 }));
+  const line = prepareLine({ t: 10, e: 13.6, text: '가나다라마바사아' }, { notes, onsets: notes.map((n) => n.t) });
+  line.syllables.forEach((t, i) => near(t, 10 + i * 0.2));
+  near(lineProgress(line, 11.4), 7 / 8);
+  near(lineProgress(line, 12.4), 7.5 / 8);
+  near(lineProgress(line, 9), 0);
+  near(lineProgress(line, 13.5), 1);
+});
+
+test('색 채움: 쉬는 동안에는 멈추고, 가사 싱크를 조금 밀면 통째로 옮긴다', () => {
+  const chart = { notes: [{ t: 10, d: 0.5 }, { t: 12, d: 0.5 }], onsets: [10, 12] };
+  const line = prepareLine({ t: 10, e: 12.7, text: '가나' }, chart);
+  near(lineProgress(line, 10.6), 0.5);
+  near(lineProgress(line, 11.9), 0.5);
+  assert.deepEqual(prepareLine({ t: 10, e: 12.7, text: '가나' }, chart, 0.25).syllables, [10.25, 12.25]);
+  // 크게 옮기면 자동으로 맞춘 자리가 틀렸다는 뜻이므로 그 자리의 음절에 다시 맞춘다
+  near(prepareLine({ t: 8.1, e: 10.8, text: '가나' }, chart, 1.9).syllables[1], 12);
+});
+
+test('음절 배정: 놓친 시작점과 헛것이 있어도 순서대로 놓는다', () => {
+  // 가-나-(다 놓침)-라: 두 배로 긴 칸에 두 글자가 들어간다
+  const t = assignSyllables(4, [0, 0.3, 0.9], 1.2);
+  [0, 0.3, 0.6, 0.9].forEach((x, i) => near(t[i], x, 0.07));
+  // 한 글자를 세 음으로 꺾은 곳(0.3~0.46): 그 안에 한 글자만 놓고 양쪽은 지킨다
+  const bent = assignSyllables(3, [0, 0.3, 0.38, 0.46, 0.9], 1.2);
+  assert.ok(bent[0] === 0 && bent[1] >= 0.3 && bent[1] <= 0.46 && bent[2] === 0.9, `${bent}`);
+  assert.equal(assignSyllables(9, [5], 5.1).length, 9);
+  assert.deepEqual(assignSyllables(0, [1], 2), []);
+});
+
+test('색 채움: 단어 시각이 있으면 단어마다 따로 맞춘다', () => {
+  const notes = [{ t: 10, d: 2 }];
+  const line = prepareLine({ t: 10, e: 12, text: '가나 다라', words: [[10, 0], [11, 3]] }, { notes, onsets: [10] });
+  near(line.syllables[2], 11);
+  assert.equal(line.syllables.length, 4);
+  assert.ok(line.syllables[1] < 11 && line.syllables[3] > 11);
 });
 
 test('truthMetrics: 정답 구간 밖은 보지 않고, 없는 지표는 내지 않는다', () => {
