@@ -133,22 +133,69 @@ def _mono16(vocals: np.ndarray, sr: int) -> np.ndarray:
     return resample_poly(mono, PITCH_SR // g, sr // g).astype(np.float32)
 
 
-def crepe_pitch(vocals: np.ndarray, sr: int = SR, model: str = "full",
-                periodicity_min: float = 0.5) -> np.ndarray:
-    """보컬 -> 10ms 간격 MIDI 음높이. 음이 뚜렷하지 않은 프레임은 NaN. (느린 단계)"""
+def active_spans(db: np.ndarray, pad_s: float = 0.1) -> list[tuple[int, int]]:
+    """보컬 소리가 나는 구간 [(시작, 끝) 프레임]. 앞뒤에 pad_s씩 여유를 두고, 닿으면 합친다."""
+    act = vocal_activity(db)
+    pad = int(round(pad_s / HOP_S))
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], act.astype(int), [0]])))
+    spans: list[tuple[int, int]] = []
+    for s, e in zip(edges[::2], edges[1::2]):
+        s, e = max(0, int(s) - pad), min(len(act), int(e) + pad)
+        if spans and s <= spans[-1][1]:
+            spans[-1] = (spans[-1][0], e)
+        else:
+            spans.append((s, e))
+    return spans
+
+
+def crepe_session(model: str):
+    """CREPE를 ONNX Runtime으로 옮긴 것. 결과는 torch와 같고 CPU에서 두 배쯤 빠르다."""
+    import io
+
+    import onnxruntime
     import torch
     import torchcrepe
 
-    mono16 = _mono16(vocals, sr)
-    torch.set_grad_enabled(False)
-    f0, per = torchcrepe.predict(
-        torch.from_numpy(mono16)[None], PITCH_SR, hop_length=int(PITCH_SR * HOP_S),
-        fmin=60.0, fmax=1100.0, model=model, decoder=torchcrepe.decode.viterbi,
-        return_periodicity=True, batch_size=512, device="cpu")
-    per = torchcrepe.filter.median(per, 3)
-    f0, per = f0[0].numpy(), per[0].numpy()
-    midi = 69 + 12 * np.log2(np.maximum(f0, 1e-6) / 440.0)
-    midi[per < periodicity_min] = np.nan
+    torchcrepe.load.model("cpu", model)
+    buf = io.BytesIO()
+    torch.onnx.export(torchcrepe.infer.model.eval(), torch.zeros(1, torchcrepe.WINDOW_SIZE), buf,
+                      input_names=["x"], output_names=["y"], dynamic_axes={"x": {0: "n"}, "y": {0: "n"}})
+    return onnxruntime.InferenceSession(buf.getvalue(), providers=["CPUExecutionProvider"])
+
+
+def crepe_pitch(vocals: np.ndarray, sr: int = SR, model: str = "full",
+                periodicity_min: float = 0.5) -> np.ndarray:
+    """보컬 -> 10ms 간격 MIDI 음높이. 음이 뚜렷하지 않은 프레임은 NaN. (느린 단계)
+
+    소리가 나는 구간만 본다. 노트 만들기는 그 밖의 음높이를 쓰지 않는다
+    (voiced_pitch와 syllable_onsets가 vocal_activity로 거른다).
+    """
+    import torch
+    import torchcrepe
+
+    hop = int(PITCH_SR * HOP_S)
+    audio = torch.from_numpy(_mono16(vocals, sr))[None]
+    n = 1 + audio.shape[1] // hop
+    midi = np.full(n, np.nan)
+    spans = active_spans(frame_db(vocals, n, sr))
+    if not spans:
+        return midi
+    session = crepe_session(model)
+    with torch.inference_mode():
+        for s, e in spans:
+            # 조각의 양 끝에서도 분석 창이 실제 소리로 차도록 앞뒤 5칸(50ms)을 더 읽고 버린다
+            a, b = max(0, s - 5), min(n, e + 5)
+            part = audio[:, a * hop:(b - 1) * hop + 1]
+            prob = [torch.from_numpy(session.run(None, {"x": x.numpy()})[0])
+                    for x in torchcrepe.preprocess(part, PITCH_SR, hop, batch_size=256, device="cpu")]
+            f0, per = torchcrepe.postprocess(
+                torch.cat(prob).T[None], fmin=60.0, fmax=1100.0,
+                decoder=torchcrepe.decode.viterbi, return_periodicity=True)
+            per = torchcrepe.filter.median(per, 3)
+            f0, per = f0[0].numpy(), per[0].numpy()
+            got = 69 + 12 * np.log2(np.maximum(f0, 1e-6) / 440.0)
+            got[per < periodicity_min] = np.nan
+            midi[s:e] = got[s - a:e - a]
     return midi
 
 

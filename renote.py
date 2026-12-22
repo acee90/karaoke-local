@@ -4,7 +4,7 @@
     uv run renote.py                 # songs/ 아래 모든 곡
     uv run renote.py songs/<곡폴더>   # 한 곡만
     uv run renote.py --no-music      # 박자/조성 규칙 없이 (비교용)
-    uv run renote.py --pitch         # 저장해 둔 피치를 버리고 vocals.ogg에서 다시 뽑음 (곡당 3~4분)
+    uv run renote.py --pitch         # 저장해 둔 피치를 버리고 vocals.ogg에서 다시 뽑음 (곡당 1~3분)
 
 노트 묶는 방식(convert.py의 make_notes)을 고친 뒤 기존 곡에 반영할 때 쓴다.
 """
