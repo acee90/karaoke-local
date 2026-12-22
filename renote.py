@@ -6,7 +6,7 @@
     uv run renote.py --no-music      # 박자/조성 규칙 없이 (비교용)
     uv run renote.py --pitch         # 저장해 둔 피치를 버리고 vocals.ogg에서 다시 뽑음 (곡당 3~4분)
 
-노트 묶는 방식(convert.py의 segment_notes)을 고친 뒤 기존 곡에 반영할 때 쓴다.
+노트 묶는 방식(convert.py의 make_notes)을 고친 뒤 기존 곡에 반영할 때 쓴다.
 """
 from __future__ import annotations
 
@@ -21,33 +21,23 @@ import convert
 import lyrics
 
 
-def renote(song_dir: Path, repitch: bool = False, ask_missing: bool = True,
-           music: bool = True) -> None:
+def renote(song_dir: Path, repitch: bool = False, music: bool = True) -> None:
     path = song_dir / "chart.json"
     chart = json.loads(path.read_text(encoding="utf-8"))
     raw_path = song_dir / "cache" / "pitch_raw.npy"
-    vocals = None
-    if repitch or (not raw_path.is_file() and ask_missing):
-        vocals = convert.load_audio(song_dir / "vocals.ogg")
+    vocals = convert.load_audio(song_dir / "vocals.ogg")
+    if repitch or not raw_path.is_file():
         raw_path.parent.mkdir(exist_ok=True)
         np.save(raw_path, convert.crepe_pitch(vocals).astype(np.float32))
-    reliable = None
-    if raw_path.is_file():
-        # 저장해 둔 피치에 '소리가 이어지는가' 판정만 다시 적용 (빠름)
-        reliable = np.load(raw_path).astype(float)
-        if vocals is None:
-            vocals = convert.load_audio(song_dir / "vocals.ogg")
-        f0 = convert.voiced_pitch(reliable, convert.frame_db(vocals, len(reliable)))
-        chart["f0"]["midi"] = [None if np.isnan(v) else round(float(v), 2) for v in f0]
-    f0 = np.array([np.nan if v is None else v for v in chart["f0"]["midi"]], dtype=float)
-    before = len(chart["notes"])
-    notes = convert.segment_notes(f0, reliable=reliable)
+    reliable = np.load(raw_path).astype(float)
     if "tempo" not in chart:
         chart["tempo"] = convert.detect_beats(convert.load_audio(song_dir / "instrumental.ogg"))
-    raw_count = len(notes)
-    if music:
-        notes = convert.apply_music_rules(notes, chart["tempo"], convert.detect_key(notes))
+    before = len(chart["notes"])
+    f0, notes, onsets = convert.make_notes(
+        reliable, convert.frame_db(vocals, len(reliable)), chart["tempo"], music)
+    chart["f0"]["midi"] = [None if np.isnan(v) else round(float(v), 2) for v in f0]
     chart["notes"] = notes
+    chart["onsets"] = onsets
     chart["key"] = convert.detect_key(notes)
     chart["range"] = convert.vocal_range(notes)
     ly = chart.get("lyrics")
@@ -56,7 +46,7 @@ def renote(song_dir: Path, repitch: bool = False, ask_missing: bool = True,
     path.write_text(json.dumps(chart, ensure_ascii=False), encoding="utf-8")
     bpm = (chart.get("tempo") or {}).get("bpm")
     print(f"{chart.get('title')}: 노트 {before} -> {len(notes)}개 "
-          f"(음악 규칙 적용 전 {raw_count}개, BPM {bpm})")
+          f"(음절 시작 후보 {len(onsets)}개, BPM {bpm})")
 
 
 def main() -> int:

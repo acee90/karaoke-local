@@ -183,8 +183,9 @@ def voiced_pitch(reliable: np.ndarray, db: np.ndarray, max_hold: float = 0.15,
                  max_gap: float = 0.4) -> np.ndarray:
     """소리가 이어지는 동안은 음높이도 이어지게 한다.
 
-    음이 뚜렷이 잡힌 프레임(reliable) 사이의 빈 곳(자음, 거친 소리)은 앞뒤 음으로 잇고,
-    소리가 없는 곳의 음(잔향)은 버린다.
+    음이 뚜렷이 잡힌 프레임(reliable) 사이의 빈 곳(자음, 거친 소리)은 앞 음을 유지하다가
+    다음 음이 잡히는 프레임에서 바꾼다. 직선으로 이으면 원곡에 없는 음을 지나고, 노트 시작이
+    자음 길이의 절반쯤 앞당겨진다. 소리가 없는 곳의 음(잔향)은 버린다.
     """
     act = vocal_activity(db)
     out = np.full(len(reliable), np.nan)
@@ -195,22 +196,23 @@ def voiced_pitch(reliable: np.ndarray, db: np.ndarray, max_hold: float = 0.15,
         if len(idx) < 3:        # 음이 없는 소리(숨, ㅅ 소리)뿐인 구간
             continue
         x = np.arange(s, e)
-        y = np.interp(x, idx, reliable[idx])
-        # 음이 잡힌 곳에서 너무 먼 프레임은 잇지 않는다
         pos = np.searchsorted(idx, x)
-        prev = idx[np.clip(pos - 1, 0, len(idx) - 1)]
+        prev = idx[np.clip(np.searchsorted(idx, x, side="right") - 1, 0, len(idx) - 1)]
+        y = reliable[prev].astype(float)
+        # 음이 잡힌 곳에서 너무 먼 프레임은 잇지 않는다
         nxt = idx[np.clip(pos, 0, len(idx) - 1)]
         inside = (x >= idx[0]) & (x <= idx[-1])
         far_inside = inside & (nxt - prev > gap)
-        far_edge = ~inside & (np.minimum(np.abs(x - idx[0]), np.abs(x - idx[-1])) > hold)
-        y[far_inside | far_edge] = np.nan
+        before = x < idx[0]                       # 첫 자음은 아직 음이 아니다
+        far_after = x - idx[-1] > hold
+        y[far_inside | before | far_after] = np.nan
         out[s:e] = y
     return out
 
 
 def extract_f0(vocals: np.ndarray, sr: int = SR, model: str = "full",
-               raw_path: Path | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """보컬 -> (이어 붙인 음높이, 뚜렷이 잡힌 음높이). 둘 다 10ms 간격 MIDI, 없는 곳은 NaN.
+               raw_path: Path | None = None) -> np.ndarray:
+    """보컬 -> 뚜렷이 잡힌 음높이. 10ms 간격 MIDI, 없는 곳은 NaN.
 
     raw_path를 주면 느린 단계의 결과를 저장해, 나중에 renote.py가 다시 쓸 수 있게 한다.
     """
@@ -218,19 +220,91 @@ def extract_f0(vocals: np.ndarray, sr: int = SR, model: str = "full",
     if raw_path is not None:
         raw_path.parent.mkdir(parents=True, exist_ok=True)
         np.save(raw_path, reliable.astype(np.float32))
-    return voiced_pitch(reliable, frame_db(vocals, len(reliable), sr)), reliable
+    return reliable
 
 
 # ---------------------------------------------------------------- 노트화
 
-def _smooth(x: np.ndarray) -> np.ndarray:
-    """비브라토(초당 5~6회 흔들림)와 순간적인 튐을 눌러 음의 중심선만 남긴다."""
-    from scipy.ndimage import uniform_filter1d
-    from scipy.signal import medfilt
+def syllable_onsets(reliable: np.ndarray, db: np.ndarray, dip_db: float = 4.0,
+                    voiced_dip_db: float = 4.0) -> np.ndarray:
+    """음절이 시작되는(자음이 끝나고 모음이 울리는) 프레임 후보.
 
-    if len(x) >= 9:
-        x = medfilt(x, 9)
-    return uniform_filter1d(x, size=min(19, len(x)), mode="nearest")
+    같은 음이 이어지는 음절은 음높이로는 나눌 수 없으므로 소리로 찾는다:
+    1) 음이 끊겼다 다시 잡힌 곳. 짧게 끊긴 곳은 음량도 패였을 때만 (목이 잠긴 소리와 구분)
+    2) ㄴ, ㄹ, ㅁ처럼 음이 끊기지 않는 자음: 음량이 뚜렷이 패였다 돌아온 곳
+    기준(dB)은 실제 두 곡에서 가사 줄마다 음절 수와 후보 수의 차이가 작은 값으로 골랐다.
+    """
+    from scipy.signal import find_peaks
+
+    act = vocal_activity(db)
+    ok = act & ~np.isnan(reliable)   # 잔향 끝에 새 음이 이어 붙어도 소리가 커지는 곳을 시작으로 본다
+    n, near = len(ok), int(round(0.1 / HOP_S))
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], ok.astype(int), [0]])))
+    starts, ends = edges[::2], edges[1::2]
+    # 앞뒤가 모두 끊긴 토막(3프레임 미만)은 음절이 아니라 잡음으로 본다
+    keep = ends - starts >= 3
+    starts, ends = starts[keep], ends[keep]
+    found = []
+    for i, s in enumerate(starts):
+        gap = s - ends[i - 1] if i else n
+        if gap < 5:
+            e = s - gap
+            sides = min(db[max(0, e - near):e].max(), db[s:s + near].max())
+            if gap < 2 or sides - db[max(0, e - 1):s + 1].min() < dip_db:
+                continue
+        found.append(int(s))
+    dips, _ = find_peaks(-db, height=(None, 60), prominence=voiced_dip_db, wlen=2 * near + 1)
+    for k in dips:
+        if not ok[max(0, k - 2):k + 3].all():
+            continue
+        top = db[k:k + near].max()
+        found.append(int(k + np.argmax(db[k:k + near] >= top - 3)))
+    out: list[int] = []
+    for f in sorted(found):
+        if not out or f - out[-1] >= int(round(0.06 / HOP_S)):   # 이보다 촘촘한 음절은 없다
+            out.append(f)
+    return np.array(out, dtype=int)
+
+
+def tuning_offset(pitch: np.ndarray) -> float:
+    """곡 전체가 표준음(A=440)에서 벗어난 정도 (반음, -0.5~0.5). 반올림하기 전에 뺀다."""
+    p = pitch[~np.isnan(pitch)]
+    if not len(p):
+        return 0.0
+    z = np.exp(2j * np.pi * p).mean()
+    # 음이 고르게 퍼져 있으면(미끄러지는 창법) 방향에 뜻이 없다
+    return float(np.angle(z) / (2 * np.pi)) if abs(z) > 0.1 else 0.0
+
+
+def _steady_cuts(m: np.ndarray, weight: np.ndarray, onset: np.ndarray, offset: float,
+                 switch: float = 5.0, switch_onset: float = 1.5, cap: float = 2.0) -> list[int]:
+    """음이 머무는 구간의 경계. 반음 눈금 위를 걷는 가장 싼 길을 찾는다 (비터비).
+
+    비용은 눈금에서 벗어난 거리의 합 + 음을 바꿀 때마다 switch. 비브라토는 반 주기(약 90ms)
+    동안 벗어났다 돌아오므로 두 번 바꾸는 값보다 싸서 한 음으로 남고, 반음이라도 머무르면
+    잘린다. 음절이 시작되는 곳에서는 음이 바뀌기 쉬우므로 switch_onset만 받는다.
+    """
+    levels = np.arange(np.floor(m.min() - offset), np.ceil(m.max() - offset) + 1) + offset
+    cost = np.minimum(np.abs(m[:, None] - levels[None, :]), cap) * weight[:, None]
+    total = cost[0].copy()
+    back = np.zeros(cost.shape, dtype=np.int32)
+    stay = np.arange(len(levels))
+    for i in range(1, len(m)):
+        best = int(np.argmin(total))
+        move = total[best] + (switch_onset if onset[i] else switch)
+        moved = move < total
+        back[i] = np.where(moved, best, stay)
+        total = np.where(moved, move, total) + cost[i]
+    path = np.empty(len(m), dtype=int)
+    path[-1] = int(np.argmin(total))
+    for i in range(len(m) - 1, 0, -1):
+        path[i - 1] = back[i, path[i]]
+    return [0, *(np.flatnonzero(np.diff(path)) + 1).tolist(), len(m)]
+
+
+def sixteenth_s(tempo: dict | None) -> float | None:
+    """16분음표 길이(초). 빠르기를 절반이나 두 배로 잡았을 때를 위해 범위를 둔다."""
+    return float(np.clip(60.0 / tempo["bpm"] / 4, 0.09, 0.22)) if tempo else None
 
 
 def _refine_boundaries(region: list[list], m: np.ndarray, reach: int = 12) -> None:
@@ -251,15 +325,21 @@ def _refine_boundaries(region: list[list], m: np.ndarray, reach: int = 12) -> No
         seg[2] = float(np.median(m[seg[0]:seg[1]]))
 
 
-def segment_notes(midi: np.ndarray, hop_s: float = HOP_S, tol: float = 0.7,
-                  min_dur: float = 0.12, bridge: float = 0.08,
+def segment_notes(midi: np.ndarray, hop_s: float = HOP_S,
+                  min_dur: float | None = None, bridge: float = 0.08,
                   merge_gap: float = 0.15, min_clear: float = 0.06,
-                  reliable: np.ndarray | None = None) -> list[dict]:
+                  reliable: np.ndarray | None = None, onsets: np.ndarray | None = None,
+                  tempo: dict | None = None) -> list[dict]:
     """피치 곡선을 노트(시작, 길이, 음높이)로 자른다.
 
     사람 목소리는 한 음 안에서도 흔들리고(비브라토) 음 사이를 미끄러지므로,
-    흔들림을 편 중심선으로 경계를 정하고, 너무 짧은 조각은 버리지 않고 이웃 음에 붙인다.
+    음이 머무는 구간으로 경계를 정하고, 너무 짧은 조각은 버리지 않고 이웃 음에 붙인다.
+    onsets(음절 시작 프레임)는 경계를 정할 때 참고만 한다. 같은 음이 이어지는 음절은 여기서
+    나누지 않는다: 노트는 채점용이고, 음절 시작은 chart.json의 onsets에 따로 남는다.
     """
+    if min_dur is None:
+        # 빠른 곡의 16분음표는 남기고, 그보다 짧은 꾸밈음은 붙인다
+        min_dur = float(np.clip((sixteenth_s(tempo) or 0.2) * 0.6, 0.07, 0.12))
     m = np.asarray(midi, dtype=float).copy()
     voiced_idx = np.flatnonzero(~np.isnan(m))
     if len(voiced_idx) == 0:
@@ -269,9 +349,9 @@ def segment_notes(midi: np.ndarray, hop_s: float = HOP_S, tol: float = 0.7,
     max_gap = int(round(bridge / hop_s))
     for a, b in zip(voiced_idx[:-1], voiced_idx[1:]):
         if 1 < b - a <= max_gap + 1 and abs(m[b] - m[a]) < 2:
-            m[a:b + 1] = np.linspace(m[a], m[b], b - a + 1)
+            m[a:b] = m[a]
 
-    # 2) 소리가 이어지는 구간마다 중심선이 tol 반음 넘게 움직이는 곳에서 자른다
+    # 2) 소리가 이어지는 구간마다 음이 머무는 구간을 찾아 자른다
     min_frames = int(round(min_dur / hop_s))
     clear_frames = int(round(min_clear / hop_s))
 
@@ -284,20 +364,27 @@ def segment_notes(midi: np.ndarray, hop_s: float = HOP_S, tol: float = 0.7,
             reliable is not None
             and np.count_nonzero(~np.isnan(reliable[seg[0]:seg[1]])) < clear_frames)
 
+    # 음이 뚜렷하지 않은 프레임은 앞 음을 유지한 값일 뿐이라 가볍게 본다
+    weight = np.ones(len(m)) if reliable is None else np.where(np.isnan(reliable), 0.2, 1.0)
+    is_onset = np.zeros(len(m), dtype=bool)
+    if onsets is not None:
+        is_onset[onsets] = True
+    offset = tuning_offset(m if reliable is None else reliable)
+
     segs: list[list] = []                       # [시작 프레임, 끝 프레임(제외), 음높이]
     voiced = ~np.isnan(m)
     edges = np.flatnonzero(np.diff(np.concatenate([[0], voiced.astype(int), [0]])))
     for rs, re_ in zip(edges[::2], edges[1::2]):
-        sm = _smooth(m[rs:re_])
-        cuts, start, total = [0], 0, 0.0
-        for j, v in enumerate(sm):
-            if j > start and abs(v - total / (j - start)) > tol:
-                cuts.append(j)
-                start, total = j, 0.0
-            total += v
-        cuts.append(len(sm))
-        region = [[rs + a, rs + b, float(np.median(m[rs + a:rs + b]))]
-                  for a, b in zip(cuts[:-1], cuts[1:])]
+        cuts = _steady_cuts(m[rs:re_], weight[rs:re_], is_onset[rs:re_], offset)
+        region = []
+        for a, b in zip(cuts[:-1], cuts[1:]):
+            p = float(np.median(m[rs + a:rs + b]))
+            # 두 눈금 사이에 걸친 음이 천천히 밀린 것은 한 음이다
+            if region and abs(region[-1][2] - p) < 0.5:
+                region[-1][1] = rs + b
+                region[-1][2] = float(np.median(m[region[-1][0]:rs + b]))
+            else:
+                region.append([rs + a, rs + b, p])
 
         # 3) 약한 조각(음 사이를 미끄러지는 부분, 자음)은 음높이가 더 가까운 이웃에 붙인다
         while len(region) > 1:
@@ -324,7 +411,7 @@ def segment_notes(midi: np.ndarray, hop_s: float = HOP_S, tol: float = 0.7,
     for s, e, p in segs:
         if merged:
             ps, pe, pp = merged[-1]
-            if (s - pe) * hop_s <= merge_gap and round(p) == round(pp):
+            if (s - pe) * hop_s <= merge_gap and round(p - offset) == round(pp - offset):
                 merged[-1] = [ps, e, float(np.nanmedian(m[ps:e]))]
                 continue
         merged.append([s, e, p])
@@ -334,7 +421,7 @@ def segment_notes(midi: np.ndarray, hop_s: float = HOP_S, tol: float = 0.7,
         dur = (e - s) * hop_s
         if dur >= min_dur:
             note = {"t": round(s * hop_s, 3), "d": round(dur, 3),
-                    "midi": int(round(p)), "pitch": round(p, 2)}
+                    "midi": int(round(p - offset)), "pitch": round(p, 2)}
             if reliable is not None:
                 # v: 원곡에서 음이 뚜렷했던 시간. 자음/숨 구간까지 맞추라고 요구하지 않기 위함
                 note["v"] = round(float(np.count_nonzero(~np.isnan(reliable[s:e])) * hop_s), 3)
@@ -386,20 +473,28 @@ def detect_beats(inst: np.ndarray, sr: int = SR) -> dict | None:
     return {"bpm": round(bpm, 1), "beats": [round(float(b), 3) for b in beats]}
 
 
-def apply_music_rules(notes: list[dict], tempo: dict | None, key: dict | None) -> list[dict]:
+KEY_CONFIDENCE_MIN = 0.7   # 이보다 낮으면 조성을 믿지 않는다 (아무 음이나 늘어놓아도 0.5~0.6은 나온다)
+
+
+def apply_music_rules(notes: list[dict], tempo: dict | None, key: dict | None,
+                      onsets: list[float] | None = None) -> list[dict]:
     """음악 규칙으로 노트를 다듬는다. 시간이나 음높이를 새로 지어내지는 않고,
     '독립된 음으로 보기 어려운 조각'을 이웃 음에 붙이는 판단에만 쓴다.
 
     1) 앞뒤 음과 거의 한 옥타브씩 튀는 짧은 음 -> 옥타브 오검출로 보고 되돌린다
        (선율은 대부분 좁은 음정으로 움직이고, 한 음만 옥타브를 뛰었다 돌아오는 일은 드물다)
-    2) 16분음표보다 짧은 음 -> 꾸밈/미끄러짐으로 보고 이어진 이웃 음에 붙인다
-    3) 음계 밖의 짧은 음(8분음표 미만)이 반음 옆 음계 음에 이어져 있으면 -> 경과음으로 보고 붙인다
+    2) 16분음표보다 짧은 음 -> 꾸밈/미끄러짐으로 보고 이어진 이웃 음에 붙인다.
+       단, 제 음절을 가진 음(onsets에서 시작)은 빠른 노래이므로 남긴다
+    3) 음계 밖의 짧은 음(8분음표 미만)이 반음 옆 음계 음에 이어져 있으면 -> 경과음으로 보고 붙인다.
+       조성이 불확실하면 멀쩡한 음을 지우게 되므로 건너뛴다
     """
     if not notes:
         return notes
     notes = [dict(n) for n in notes]
-    sixteenth = float(np.clip(60.0 / tempo["bpm"] / 4, 0.09, 0.22)) if tempo else 0.12
-    scale = scale_pitch_classes(key)
+    sixteenth = sixteenth_s(tempo) or 0.12
+    scale = scale_pitch_classes(key) if key and key["confidence"] >= KEY_CONFIDENCE_MIN else None
+    syllables = np.asarray(onsets if onsets is not None else [], dtype=float)
+    own_syllable = lambda n: len(syllables) > 0 and np.abs(syllables - n["t"]).min() < 0.025
     touching = lambda a, b: b["t"] - (a["t"] + a["d"]) < 0.03
 
     # 1) 옥타브 오검출
@@ -443,7 +538,7 @@ def apply_music_rules(notes: list[dict], tempo: dict | None, key: dict | None) -
                 i += 1
 
     # 2) 16분음표보다 짧은 음
-    sweep(lambda i: notes[i]["d"] < sixteenth * 0.8)
+    sweep(lambda i: notes[i]["d"] < sixteenth * 0.8 and not own_syllable(notes[i]))
 
     # 3) 음계 밖의 짧은 경과음
     if scale is not None:
@@ -457,6 +552,21 @@ def apply_music_rules(notes: list[dict], tempo: dict | None, key: dict | None) -
             return bool(near)
         sweep(passing)
     return notes
+
+
+def make_notes(reliable: np.ndarray, db: np.ndarray, tempo: dict | None,
+               music: bool = True) -> tuple[np.ndarray, list[dict], list[float]]:
+    """뚜렷한 음높이와 음량 -> (이어 붙인 음높이, 노트, 음절 시작 후보(초)).
+
+    convert.py, renote.py, 테스트가 모두 이 순서를 쓴다.
+    """
+    f0 = voiced_pitch(reliable, db)
+    frames = syllable_onsets(reliable, db)
+    onsets = [round(float(i) * HOP_S, 3) for i in frames]
+    notes = segment_notes(f0, reliable=reliable, onsets=frames, tempo=tempo)
+    if music:
+        notes = apply_music_rules(notes, tempo, detect_key(notes), onsets)
+    return f0, notes, onsets
 
 
 def midi_name(m: int) -> str:
@@ -556,12 +666,11 @@ def main() -> int:
             has_video = extract_video(src, outdir / "video.mp4")
 
     log("보컬 피치 추출 중...")
-    f0, reliable = extract_f0(vocals, model=args.pitch_model,
-                              raw_path=outdir / "cache" / "pitch_raw.npy")
-    notes = segment_notes(f0, reliable=reliable)
+    reliable = extract_f0(vocals, model=args.pitch_model,
+                          raw_path=outdir / "cache" / "pitch_raw.npy")
     log("박자 찾는 중...")
     tempo = detect_beats(inst)
-    notes = apply_music_rules(notes, tempo, detect_key(notes))
+    f0, notes, onsets = make_notes(reliable, frame_db(vocals, len(reliable)), tempo)
 
     chart = {
         "version": 1,
@@ -578,6 +687,7 @@ def main() -> int:
         "tempo": tempo,
         "range": vocal_range(notes),
         "notes": notes,
+        "onsets": onsets,   # 음절 시작 후보 (초). 같은 음이 이어지는 음절도 나뉘어 있다
         "f0": {"hop": HOP_S,
                "midi": [None if np.isnan(v) else round(float(v), 2) for v in f0]},
     }

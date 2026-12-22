@@ -25,7 +25,7 @@
 // 곡 폴더에 사람이 표시한 정답 구간(truth.json, 형식은 metrics.mjs)이 있으면 노트·줄·음절 시작 오차와
 // 박 검출 F값도 잰다. 위 지표와 달리 노트를 만든 방식과 무관한 기준이다.
 //
-// 자가점수가 98점 미만이거나 대조군이 상한을 넘는 곡이 있으면 종료 코드 1로 끝난다.
+// 자가점수나 노트점수가 98점 미만이거나 대조군이 상한을 넘는 곡이 있으면 종료 코드 1로 끝난다.
 import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
@@ -201,6 +201,7 @@ const COMPARED = [
   ['덮임 %', (r) => r.coverage, 1, 1], ['유령 초', (r) => r.ghostSec, -1, 1], ['끊김', (r) => r.breaks, -1, 0],
   ['3반음 높게', (r) => r.control.shifted, -1, 1], ['0.5초 늦게', (r) => r.control.late, -1, 1], ['반주만', (r) => r.control.inst, -1, 1],
   ['노트 시작 검출 %', (r) => r.truth?.noteOnset?.recall, 1, 1], ['노트 시작 정밀도 %', (r) => r.truth?.noteOnset?.precision, 1, 1],
+  ['음절 후보 검출 %', (r) => r.truth?.onset?.recall, 1, 1], ['음절 후보 정밀도 %', (r) => r.truth?.onset?.precision, 1, 1],
   ['줄 시작 오차 ms', (r) => r.truth?.line?.errorMs, -1, 0],
   ['음절 시작 오차 ms', (r) => r.truth?.syllable?.errorMs, -1, 0], ['박 F값', (r) => r.truth?.beat?.f, 1, 2],
 ];
@@ -222,14 +223,15 @@ for (const dir of dirs) {
       + (r.onGrid != null ? `   16분 격자 ${r.onGrid.toFixed(0)}% (우연 ${r.gridChance.toFixed(0)}%, BPM ${r.bpm})` : ''));
   }
   console.log(`  자가점수 ${floor1(r.score)}점 (Perfect ${r.perfect} / Good ${r.good} / Miss ${r.miss})`);
-  console.log(`  노트점수 ${floor1(r.noteScore)}점 (Miss ${r.noteMiss})${r.noteScore < MIN_SCORE ? `   목표 ${MIN_SCORE}점 미달` : ''}`);
+  console.log(`  노트점수 ${floor1(r.noteScore)}점 (Miss ${r.noteMiss})`);
   const c = r.control;
   console.log(`  대조군   3반음 높게 ${c.shifted.toFixed(1)}   0.5초 늦게 ${c.late.toFixed(1)}   반주만 ${c.inst.toFixed(1)}`
     + `   (상한 ${MAX_CONTROL.shifted} / ${MAX_CONTROL.late} / ${MAX_CONTROL.inst})`);
 
   if (r.truth) {
-    const { noteOnset: n, line, syllable: y, beat } = r.truth;
+    const { noteOnset: n, onset: o, line, syllable: y, beat } = r.truth;
     if (n) console.log(`  [정답 구간] 노트 시작 검출 ${num(n.recall)}% (정밀도 ${num(n.precision)}%), 평균 오차 ${num(n.errorMs)}ms`);
+    if (o) console.log(`  [정답 구간] 음절 시작 후보 검출 ${num(o.recall)}% (정밀도 ${num(o.precision)}%), 평균 오차 ${num(o.errorMs)}ms`);
     if (line) console.log(`  [정답 구간] 줄 시작 오차 중앙값 ${num(line.errorMs)}ms (${line.matched}/${line.total}줄)`);
     if (y) {
       console.log(`  [정답 구간] 음절 시작 오차 중앙값 ${num(y.errorMs)}ms, 100ms 이내 ${num(y.within100)}%, 300ms 이내 ${num(y.within300)}%`
@@ -252,7 +254,9 @@ for (const dir of dirs) {
   }
 
   // !(a >= b) 꼴: 점수가 NaN이어도 실패로 잡는다
-  if (!(r.score >= MIN_SCORE)) failures.push(`${r.title}: 자가점수 ${floor1(r.score)}점 (${MIN_SCORE}점 이상이어야 함)`);
+  for (const [name, x] of [['자가점수', r.score], ['노트점수', r.noteScore]]) {
+    if (!(x >= MIN_SCORE)) failures.push(`${r.title}: ${name} ${floor1(x)}점 (${MIN_SCORE}점 이상이어야 함)`);
+  }
   for (const [k, name] of [['shifted', '3반음 높게'], ['late', '0.5초 늦게'], ['inst', '반주만']]) {
     if (!(c[k] <= MAX_CONTROL[k])) failures.push(`${r.title}: 대조군 "${name}" ${c[k].toFixed(1)}점 (상한 ${MAX_CONTROL[k]}점)`);
   }

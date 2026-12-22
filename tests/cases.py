@@ -4,8 +4,7 @@
     uv run --only-group test tests/cases.py
 
 정답(음절마다 모음이 시작되는 시각)을 알고 있으므로 노트 시작이 얼마나 맞는지 잴 수 있다.
-"목표"는 이슈 #3(노트 시작점과 분할 고치기)의 완료 기준이고, 아직 못 미치는 경우가 있다.
-CI(test_notes.py)는 목표가 아니라 지금보다 나빠지지 않는지를 본다.
+목표는 이슈 #3(노트 시작점과 분할 고치기)의 완료 기준이고, CI(test_notes.py)가 지키는지 본다.
 """
 from __future__ import annotations
 
@@ -26,15 +25,25 @@ def steps(midis: list[int], period: float, consonant: float) -> list[tuple[float
 
 WALK = [60, 62, 64, 62, 65, 67, 65, 64, 62, 64, 60, 62]
 
-# 이름: (정답 노트, 자음 길이, BPM, 목표 검출률 %, 목표 시작 오차 ms)
+HALF = [60, 61, 62, 63, 62, 61, 60, 61, 62, 61, 60, 61]
+ROUGH = {"rough": True}
+
+# 이름: (정답 노트, 자음 길이, BPM, 부르는 방식). 앞의 여섯은 이슈 #3에 적힌 경우다.
 CASES = {
-    "같은 음 8분음표 12음절": (steps([64] * 12, 0.25, 0.05), 0.05, 120, 90, 20),
-    "자음 30ms": (steps(WALK, 0.5, 0.03), 0.03, 120, 90, 20),
-    "자음 80ms": (steps(WALK, 0.5, 0.08), 0.08, 120, 90, 20),
-    "자음 140ms": (steps(WALK, 0.5, 0.14), 0.14, 120, 90, 20),
-    "반음 간격 8분음표": (steps([60, 61, 62, 63, 62, 61, 60, 61, 62, 61, 60, 61], 0.25, 0.04), 0.04, 120, 90, 20),
-    "120BPM 16분음표 16개": (steps([60, 62, 64, 62] * 4, 0.125, 0.03), 0.03, 120, 90, 20),
+    "같은 음 8분음표 12음절": (steps([64] * 12, 0.25, 0.05), 0.05, 120, {}),
+    "자음 30ms": (steps(WALK, 0.5, 0.03), 0.03, 120, {}),
+    "자음 80ms": (steps(WALK, 0.5, 0.08), 0.08, 120, {}),
+    "자음 140ms": (steps(WALK, 0.5, 0.14), 0.14, 120, {}),
+    "반음 간격 8분음표": (steps(HALF, 0.25, 0.04), 0.04, 120, {}),
+    "120BPM 16분음표 16개": (steps([60, 62, 64, 62] * 4, 0.125, 0.03), 0.03, 120, {}),
+    "같은 음, 울리는 자음": (steps([64] * 12, 0.25, 0.05), 0.05, 120, {"voiced": True}),
+    "거친 목소리, 같은 음": (steps([64] * 12, 0.25, 0.05), 0.05, 120, ROUGH),
+    "거친 목소리, 자음 80ms": (steps(WALK, 0.5, 0.08), 0.08, 120, ROUGH),
+    "거친 목소리, 반음 간격": (steps(HALF, 0.25, 0.04), 0.04, 120, ROUGH),
+    "거친 목소리, 16분음표": (steps([60, 62, 64, 62] * 4, 0.125, 0.03), 0.03, 120, ROUGH),
+    "거친 목소리, 2초 긴 음": (steps([60, 64, 62, 65], 2.0, 0.08), 0.08, 120, ROUGH),
 }
+GOAL_RECALL, GOAL_MS = 90, 20
 
 
 def pair(truth: list[float], found: list[float], tol: float) -> list[tuple[float, float]]:
@@ -50,25 +59,39 @@ def pair(truth: list[float], found: list[float], tol: float) -> list[tuple[float
 
 
 def measure(name: str) -> dict:
-    truth, consonant, bpm, *_ = CASES[name]
-    vocals, pitch = synth.sing(truth, consonant)
-    _, notes = synth.make_notes(vocals, pitch, {"bpm": bpm})
-    onsets, found = [t for t, _, _ in truth], [n["t"] for n in notes]
-    errors = [f - t for t, f in pair(onsets, found, PAIR_S)]
+    """음절 시작 후보(onsets)와 노트 시작을 각각 정답과 비교한다.
+
+    같은 음이 이어지는 음절은 노트로는 합쳐지는 것이 맞으므로(채점용), 노트의 정답은
+    음이 바뀌는 음절만 센다.
+    """
+    truth, consonant, bpm, style = CASES[name]
+    vocals, pitch = synth.sing(truth, consonant, **style)
+    _, notes, onsets = synth.make_notes(vocals, pitch, {"bpm": bpm})
+    syllables = [t for t, _, _ in truth]
+    changes = [t for i, (t, _, m) in enumerate(truth) if i == 0 or m != truth[i - 1][2]]
+    return {"onsets": compare(syllables, onsets), "notes": compare(changes, [n["t"] for n in notes])}
+
+
+def compare(truth: list[float], found: list[float]) -> dict:
+    errors = [f - t for t, f in pair(truth, found, PAIR_S)]
     return {
-        "truth": len(truth), "notes": len(notes),
-        "recall": 100 * len(pair(onsets, found, HIT_S)) / len(onsets),
-        "error_ms": 1000 * float(np.mean(errors)) if errors else None,   # 음수: 이르다
+        "truth": len(truth), "found": len(found),
+        "recall": 100 * len(pair(truth, found, HIT_S)) / len(truth),
+        "error_ms": 1000 * float(np.mean(np.abs(errors))) if errors else float("inf"),
     }
 
 
+def reached(r: dict) -> bool:
+    """목표에 닿았는가. 없는 시작을 지어낸 것도 10%까지만 봐준다."""
+    return r["recall"] >= GOAL_RECALL and r["error_ms"] <= GOAL_MS and r["found"] <= r["truth"] * 1.1
+
+
 def main() -> int:
-    for name, (*_, goal_recall, goal_ms) in CASES.items():
+    print(f"목표: 시작 검출 {GOAL_RECALL}% 이상, 평균 오차 {GOAL_MS}ms 이내, 군더더기 10% 이내")
+    for name in CASES:
         r = measure(name)
-        ok = r["recall"] >= goal_recall and r["error_ms"] is not None and abs(r["error_ms"]) <= goal_ms
-        err = "-" if r["error_ms"] is None else f"{r['error_ms']:+.0f}ms"
-        print(f"{'✓' if ok else '✗'} {name}: 음절 {r['truth']} -> 노트 {r['notes']}개, "
-              f"시작 검출 {r['recall']:.0f}% (목표 {goal_recall}%), 평균 오차 {err} (목표 ±{goal_ms}ms)")
+        show = lambda x: f"{x['truth']} -> {x['found']}개 {x['recall']:.0f}% {x['error_ms']:.0f}ms {'✓' if reached(x) else '✗'}"
+        print(f"{name}: 음절 시작 {show(r['onsets'])}   노트 {show(r['notes'])}")
     return 0
 
 

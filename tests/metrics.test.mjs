@@ -41,10 +41,12 @@ test('음절 시각: 색 채움이 그 글자에 닿는 때', () => {
 
 test('truthMetrics: 정답 구간 밖은 보지 않고, 없는 지표는 내지 않는다', () => {
   const notes = [0, 1, 2, 3].map((i) => ({ t: 10 + i * 0.5, d: 0.5, midi: 60 }));
-  const chart = { notes: [{ t: 1, d: 1, midi: 60 }, ...notes], tempo: null, lyrics: { lines: [{ t: 10.1, e: 12, text: '가나다라' }] } };
+  const chart = { onsets: [1, 10, 10.5, 11, 11.3], notes: [{ t: 1, d: 1, midi: 60 }, ...notes], tempo: null, lyrics: { lines: [{ t: 10.1, e: 12, text: '가나다라' }] } };
   const m = truthMetrics(chart, { segment: [9, 13], notes, lines: [10], syllables: notes.map((n) => n.t) });
   near(m.noteOnset.recall, 100);
   near(m.noteOnset.precision, 100);
+  near(m.onset.recall, 75);
+  near(m.onset.precision, 75);
   near(m.line.errorMs, 100, 1e-3);
   assert.equal(m.syllable.lines, 1);
   assert.ok(m.syllable.errorMs < 120);

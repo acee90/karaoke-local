@@ -59,6 +59,10 @@ export function truthMetrics(chart, truth) {
   const notes = inside((truth.notes ?? []).map((n) => n.t));
   if (notes.length) out.noteOnset = onsetScore(notes, near(chart.notes.map((n) => n.t), notes, 0.05));
 
+  // 음절 시작 후보(onsets): 같은 음이 이어져 노트로는 합쳐진 음절도 나뉘어 있는지
+  const marks = inside(truth.syllables ?? []);
+  if (marks.length && chart.onsets) out.onset = onsetScore(marks, near(chart.onsets, marks, 0.05));
+
   const beats = inside(truth.beats ?? []);
   if (beats.length > 1) out.beat = beatScore(beats, near(chart.tempo?.beats ?? [], beats, 0.07));
 
