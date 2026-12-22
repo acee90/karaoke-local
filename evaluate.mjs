@@ -15,6 +15,8 @@
 //   도약      이어진 두 노트가 한 옥타브 넘게 뛰는 횟수 (선율 상식)             적을수록 자연스러움
 //   16분 격자 노트 시작이 16분음표 격자에 놓인 비율 (박자)                     우연 확률보다 높아야 함
 //   자가점수  원곡 보컬을 플레이어의 피치 검출기에 넣었을 때 점수 (별도 알고리즘) 높을수록 좋음
+//   노트점수  자가점수와 같지만 원곡 음높이 곡선 없이 노트 높이만으로 채점      높을수록 좋음
+//             (자가점수는 곡선에만 맞아도 만점이라, 노트 높이가 틀린 것을 잡지 못한다)
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -51,14 +53,18 @@ function vocalActivity(audio) {
   return act;
 }
 
+/** 원곡 보컬을 넣었을 때의 { self: 플레이어와 같은 채점, note: 노트 높이만으로 채점 } */
 function selfScore(audio, notes, f0) {
-  const sc = new Scorer(prepareNotes(notes), { hop: f0.hop, midi: f0.midi, key: 0 }), step = SR / 60;
+  const prepared = prepareNotes(notes), step = SR / 60;
+  const self = new Scorer(prepared, { hop: f0.hop, midi: f0.midi, key: 0 }), note = new Scorer(prepared);
   for (let pos = 0; pos + WIN <= audio.length; pos += step) {
     const p = Math.floor(pos), buf = audio.subarray(p, p + WIN);
     const r = rmsDb(buf) > -50 ? detectPitch(buf, SR) : null;
-    sc.push((p + WIN / 2) / SR, r ? freqToMidi(r.freq) : null, r ? r.alts.map(freqToMidi) : null);
+    const midi = r ? freqToMidi(r.freq) : null, alts = r ? r.alts.map(freqToMidi) : null;
+    for (const sc of [self, note]) sc.push((p + WIN / 2) / SR, midi, alts);
   }
-  return sc.summary(true);
+  for (const sc of [self, note]) sc.finish();
+  return { self: self.summary(), note: note.summary() };
 }
 
 function evaluate(dir, chartPath = join(dir, 'chart.json')) {
@@ -122,7 +128,7 @@ function evaluate(dir, chartPath = join(dir, 'chart.json')) {
   }
 
   const durs = notes.map((x) => x.d).sort((a, b) => a - b);
-  const s = selfScore(audio, notes, chart.f0);
+  const { self: s, note: ns } = selfScore(audio, notes, chart.f0);
   return {
     title: chart.title,
     notes: notes.length,
@@ -133,7 +139,7 @@ function evaluate(dir, chartPath = join(dir, 'chart.json')) {
     breaks,
     outsideSec: outside == null ? null : outside * HOP,
     emptyLines,
-    score: s.score, perfect: s.perfect, good: s.good, miss: s.miss,
+    score: s.score, perfect: s.perfect, good: s.good, miss: s.miss, noteScore: ns.score, noteMiss: ns.miss,
     inScale, leaps, onGrid, gridChance, bpm: chart.tempo?.bpm, key: chart.key,
   };
 }
@@ -158,4 +164,5 @@ for (const dir of dirs) {
       + (r.onGrid != null ? `   16분 격자 ${r.onGrid.toFixed(0)}% (우연 ${r.gridChance.toFixed(0)}%, BPM ${r.bpm})` : ''));
   }
   console.log(`  자가점수 ${r.score.toFixed(1)}점 (Perfect ${r.perfect} / Good ${r.good} / Miss ${r.miss})`);
+  console.log(`  노트점수 ${r.noteScore.toFixed(1)}점 (Miss ${r.noteMiss})`);
 }

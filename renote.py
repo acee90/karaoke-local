@@ -52,8 +52,7 @@ def renote(song_dir: Path, repitch: bool = False, ask_missing: bool = True,
     chart["range"] = convert.vocal_range(notes)
     ly = chart.get("lyrics")
     if ly:   # 줄이 끝나는 시각은 노트에서 정하므로 다시 계산
-        entries = [(l["t"], l["text"]) for l in ly["lines"]]
-        ly["lines"] = lyrics.build_lines(entries, notes, 0.0)
+        ly["lines"] = lyrics.build_lines(lyrics.lines_to_entries(ly["lines"]), notes, 0.0)
     path.write_text(json.dumps(chart, ensure_ascii=False), encoding="utf-8")
     bpm = (chart.get("tempo") or {}).get("bpm")
     print(f"{chart.get('title')}: 노트 {before} -> {len(notes)}개 "

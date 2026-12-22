@@ -253,7 +253,8 @@ def _refine_boundaries(region: list[list], m: np.ndarray, reach: int = 12) -> No
 
 def segment_notes(midi: np.ndarray, hop_s: float = HOP_S, tol: float = 0.7,
                   min_dur: float = 0.12, bridge: float = 0.08,
-                  merge_gap: float = 0.15, reliable: np.ndarray | None = None) -> list[dict]:
+                  merge_gap: float = 0.15, min_clear: float = 0.06,
+                  reliable: np.ndarray | None = None) -> list[dict]:
     """피치 곡선을 노트(시작, 길이, 음높이)로 자른다.
 
     사람 목소리는 한 음 안에서도 흔들리고(비브라토) 음 사이를 미끄러지므로,
@@ -272,6 +273,17 @@ def segment_notes(midi: np.ndarray, hop_s: float = HOP_S, tol: float = 0.7,
 
     # 2) 소리가 이어지는 구간마다 중심선이 tol 반음 넘게 움직이는 곳에서 자른다
     min_frames = int(round(min_dur / hop_s))
+    clear_frames = int(round(min_clear / hop_s))
+
+    def too_weak(seg: list) -> bool:
+        """독립된 음으로 볼 수 없는 조각: 너무 짧거나, 원곡에서 음이 거의 잡히지 않은 곳.
+
+        뒤의 것은 자음 구간을 앞뒤 음으로 이은 선일 뿐이라, 노트로 두면 원곡에 없는 음이 생긴다.
+        """
+        return seg[1] - seg[0] < min_frames or (
+            reliable is not None
+            and np.count_nonzero(~np.isnan(reliable[seg[0]:seg[1]])) < clear_frames)
+
     segs: list[list] = []                       # [시작 프레임, 끝 프레임(제외), 음높이]
     voiced = ~np.isnan(m)
     edges = np.flatnonzero(np.diff(np.concatenate([[0], voiced.astype(int), [0]])))
@@ -287,11 +299,12 @@ def segment_notes(midi: np.ndarray, hop_s: float = HOP_S, tol: float = 0.7,
         region = [[rs + a, rs + b, float(np.median(m[rs + a:rs + b]))]
                   for a, b in zip(cuts[:-1], cuts[1:])]
 
-        # 3) 짧은 조각(음 사이를 미끄러지는 부분)은 음높이가 더 가까운 이웃에 붙인다
+        # 3) 약한 조각(음 사이를 미끄러지는 부분, 자음)은 음높이가 더 가까운 이웃에 붙인다
         while len(region) > 1:
-            k = min(range(len(region)), key=lambda i: region[i][1] - region[i][0])
-            if region[k][1] - region[k][0] >= min_frames:
+            weak = [i for i in range(len(region)) if too_weak(region[i])]
+            if not weak:
                 break
+            k = min(weak, key=lambda i: region[i][1] - region[i][0])
             left = region[k - 1] if k > 0 else None
             right = region[k + 1] if k + 1 < len(region) else None
             into_left = right is None or (

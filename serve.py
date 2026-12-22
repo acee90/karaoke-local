@@ -24,6 +24,7 @@ SONGS = Path(os.environ.get("KARAOKE_SONGS") or ROOT / "songs").resolve()
 PLAYER = ROOT / "player"
 STEMS = {"instrumental": "instrumental.ogg", "vocals": "vocals.ogg"}
 KEY_RANGE = range(-12, 13)
+LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 
 mimetypes.add_type("audio/ogg", ".ogg")
 mimetypes.add_type("text/javascript", ".js")
@@ -152,7 +153,14 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def is_local_host(self) -> bool:
+        """다른 사이트가 자기 도메인을 127.0.0.1로 돌려 곡을 읽어 가는 것(DNS 리바인딩)을 막는다."""
+        host = self.headers.get("Host")
+        return host is None or host.rsplit(":", 1)[0].lower() in LOCAL_HOSTS
+
     def do_GET(self):
+        if not self.is_local_host():
+            return self.send_json({"error": "forbidden"}, 403)
         url = urlparse(self.path)
         path = unquote(url.path)
         q = parse_qs(url.query)
@@ -180,6 +188,9 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith(prefix):
                 target = (base / path[len(prefix):]).resolve()
                 if base.resolve() not in target.parents:
+                    break
+                # songs/는 git 작업 폴더이기도 하므로 곡 폴더 안의 파일만 내보낸다 (.git 등 제외)
+                if base is SONGS and song_dir(target.relative_to(SONGS).parts[0]) is None:
                     break
                 # 음원은 캐시하되, 차트는 가사를 다시 붙이면 바뀌므로 매번 확인
                 return self.send_file(target, cache=(base is SONGS and target.suffix != ".json"))
