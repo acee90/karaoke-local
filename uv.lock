@@ -233,6 +233,7 @@ dependencies = [
     { name = "demucs" },
     { name = "librosa" },
     { name = "numpy" },
+    { name = "pyyaml" },
     { name = "scipy" },
     { name = "torch", version = "2.5.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or sys_platform == 'darwin'" },
     { name = "torch", version = "2.5.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 'aarch64' and sys_platform == 'linux') or (platform_python_implementation != 'CPython' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux')" },
@@ -245,6 +246,7 @@ dependencies = [
 [package.dev-dependencies]
 test = [
     { name = "numpy" },
+    { name = "pyyaml" },
     { name = "scipy" },
 ]
 
@@ -253,6 +255,7 @@ requires-dist = [
     { name = "demucs", specifier = "==4.0.1" },
     { name = "librosa" },
     { name = "numpy", specifier = "<2" },
+    { name = "pyyaml" },
     { name = "scipy" },
     { name = "torch", specifier = "==2.5.1", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchaudio", specifier = "==2.5.1", index = "https://download.pytorch.org/whl/cpu" },
@@ -263,6 +266,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 test = [
     { name = "numpy", specifier = "<2" },
+    { name = "pyyaml" },
     { name = "scipy" },
 ]
 

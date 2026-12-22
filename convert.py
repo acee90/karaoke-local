@@ -697,7 +697,7 @@ def main() -> int:
         log("타이밍 가사 찾는 중...")
         try:
             ly = lyrics.attach(chart, args.lyrics_query)
-            lyric_msg = (f"가사 {len(ly['lines'])}줄 (싱크 이동 {ly['offset']:+.2f}초)" if ly
+            lyric_msg = (lyrics.describe(ly) if ly
                          else "가사 못 찾음 (uv run lyrics.py 곡폴더 --query \"가수 제목\" 으로 다시 시도)")
         except OSError as e:
             lyric_msg = f"가사 검색 실패: {e}"

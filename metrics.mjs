@@ -6,7 +6,7 @@
 //     "lines": [가사 줄 시작...],
 //     "syllables": [음절 시작...],
 //     "beats": [박...] }
-import { withNotes, syllableTimes } from './player/lyrics.js';
+import { prepareLine } from './player/lyrics.js';
 
 const median = (a) => {
   if (!a.length) return null;
@@ -82,7 +82,7 @@ export function truthMetrics(chart, truth) {
         if (real.length) counted++;
         const hit = pairs.find(([t]) => t === s);
         if (!real.length || !hit) return;
-        const shown = syllableTimes(withNotes(lines.find((l) => l.t === hit[1]), chart.notes));
+        const shown = prepareLine(lines.find((l) => l.t === hit[1]), chart).syllables;
         if (shown.length !== real.length) return;   // 음절 수가 다르면 어느 글자인지 알 수 없다
         compared++;
         real.forEach((t, k) => errors.push(1000 * Math.abs(shown[k] - t)));

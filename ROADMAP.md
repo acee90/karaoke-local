@@ -15,6 +15,7 @@
 
 지금은 줄 단위 타이밍뿐이라 색 채움이 근사다.
 
+- 지금은 보컬의 음절 시작점에 글자를 순서대로 놓는다. LRCLIB 응답의 `lyricsfile`에 단어 시각이 있는 곡이 있지만, 재 본 두 곡 중 하나는 맞고 하나는 몇 초씩 틀렸다. 그래서 노래와 맞는지 확인된 곡에만 쓴다.
 - 분리된 보컬과 가사를 강제 정렬(forced alignment)해서 글자별 시작 시각을 얻는다.
   - 참고: [Nightingale](https://nightingale.cafe/docs/lyrics/)은 LRCLIB 가사를 먼저 쓰고, 한국어는 wav2vec2 한국어 모델(`kresnik/wav2vec2-large-xlsr-korean`)로 글자 단위 강제 정렬을 한다고 문서에 적혀 있다. 같은 모델을 LRCLIB 가사에 적용해 본다. [UltraSinger](https://github.com/rakuri255/UltraSinger)(Whisper 기반 정렬)는 한국어가 기본 정렬 모델 목록에 없다.
 - 글자와 노트를 대응시켜 "글자마다 음이 있다"는 전제를 노트 만들기에 쓴다. 가사가 있는데 노트가 빈 곳, 가사가 없는데 노트가 있는 곳을 바로잡는 근거가 된다.
