@@ -14,6 +14,10 @@ dependencies = [
     "scipy",
 ]
 
+[dependency-groups]
+# 무거운 torch 없이 검사만 돌리기 위한 묶음 (CI)
+test = ["numpy<2", "scipy"]
+
 [tool.uv.sources]
 torch = { index = "pytorch-cpu" }
 torchaudio = { index = "pytorch-cpu" }

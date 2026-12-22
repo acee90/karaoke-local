@@ -17,6 +17,10 @@
 //   자가점수  원곡 보컬을 플레이어의 피치 검출기에 넣었을 때 점수 (별도 알고리즘) 높을수록 좋음
 //   노트점수  자가점수와 같지만 원곡 음높이 곡선 없이 노트 높이만으로 채점      높을수록 좋음
 //             (자가점수는 곡선에만 맞아도 만점이라, 노트 높이가 틀린 것을 잡지 못한다)
+//   대조군    일부러 틀리게 넣었을 때의 자가점수. 올라가면 채점이 너그러워진 것  낮을수록 좋음
+//             (3반음 높게 / 0.5초 늦게 / 노래 없이 반주만)
+//
+// 자가점수가 98점 미만이거나 대조군이 상한을 넘는 곡이 있으면 종료 코드 1로 끝난다.
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -25,6 +29,10 @@ import { detectPitch, rmsDb, freqToMidi, prepareNotes, Scorer } from './player/p
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const SR = 48000, HOP = 0.01, WIN = 2048;
+const MIN_SCORE = 98;
+// 대조군 상한. 곡마다 점수가 달라서 실제 곡에서 잰 가장 높은 값(6.3 / 56.2 / 19.1)에 조금 여유를 뒀다.
+// 넘으면 상한을 올리지 말고 채점이나 노트에서 원인을 찾는다.
+const MAX_CONTROL = { shifted: 8, late: 60, inst: 22 };
 
 function decode(path) {
   const b = execFileSync('ffmpeg', ['-v', 'error', '-i', path, '-f', 'f32le', '-ac', '1', '-ar', String(SR), '-'],
@@ -53,18 +61,25 @@ function vocalActivity(audio) {
   return act;
 }
 
-/** 원곡 보컬을 넣었을 때의 { self: 플레이어와 같은 채점, note: 노트 높이만으로 채점 } */
-function selfScore(audio, notes, f0) {
-  const prepared = prepareNotes(notes), step = SR / 60;
-  const self = new Scorer(prepared, { hop: f0.hop, midi: f0.midi, key: 0 }), note = new Scorer(prepared);
+/** 플레이어와 같은 간격과 창으로 음정을 검출한다: [{ t, midi, alts }] */
+function detectFrames(audio) {
+  const frames = [], step = SR / 60;
   for (let pos = 0; pos + WIN <= audio.length; pos += step) {
     const p = Math.floor(pos), buf = audio.subarray(p, p + WIN);
     const r = rmsDb(buf) > -50 ? detectPitch(buf, SR) : null;
-    const midi = r ? freqToMidi(r.freq) : null, alts = r ? r.alts.map(freqToMidi) : null;
-    for (const sc of [self, note]) sc.push((p + WIN / 2) / SR, midi, alts);
+    frames.push({ t: (p + WIN / 2) / SR, midi: r ? freqToMidi(r.freq) : null, alts: r ? r.alts.map(freqToMidi) : null });
   }
-  for (const sc of [self, note]) sc.finish();
-  return { self: self.summary(), note: note.summary() };
+  return frames;
+}
+
+/** 검출한 음정을 채점한다. curve가 null이면 노트 높이만으로 채점. delay(초)와 shift(반음)는 대조군용. */
+function scoreFrames(frames, notes, curve, { delay = 0, shift = 0 } = {}) {
+  const sc = new Scorer(prepareNotes(notes), curve);
+  for (const { t, midi, alts } of frames) {
+    sc.push(t + delay, midi == null ? null : midi + shift, alts && alts.map((m) => m + shift));
+  }
+  sc.finish();
+  return sc.summary();
 }
 
 function evaluate(dir, chartPath = join(dir, 'chart.json')) {
@@ -128,7 +143,14 @@ function evaluate(dir, chartPath = join(dir, 'chart.json')) {
   }
 
   const durs = notes.map((x) => x.d).sort((a, b) => a - b);
-  const { self: s, note: ns } = selfScore(audio, notes, chart.f0);
+  const curve = { hop: chart.f0.hop, midi: chart.f0.midi, key: 0 };
+  const sung = detectFrames(audio);
+  const s = scoreFrames(sung, notes, curve), ns = scoreFrames(sung, notes, null);
+  const control = {
+    shifted: scoreFrames(sung, notes, curve, { shift: 3 }).score,
+    late: scoreFrames(sung, notes, curve, { delay: 0.5 }).score,
+    inst: scoreFrames(detectFrames(decode(join(dir, 'instrumental.ogg'))), notes, curve).score,
+  };
   return {
     title: chart.title,
     notes: notes.length,
@@ -139,7 +161,7 @@ function evaluate(dir, chartPath = join(dir, 'chart.json')) {
     breaks,
     outsideSec: outside == null ? null : outside * HOP,
     emptyLines,
-    score: s.score, perfect: s.perfect, good: s.good, miss: s.miss, noteScore: ns.score, noteMiss: ns.miss,
+    score: s.score, perfect: s.perfect, good: s.good, miss: s.miss, noteScore: ns.score, noteMiss: ns.miss, control,
     inScale, leaps, onGrid, gridChance, bpm: chart.tempo?.bpm, key: chart.key,
   };
 }
@@ -153,6 +175,14 @@ const songsDir = process.env.KARAOKE_SONGS || join(ROOT, 'songs');
 const dirs = args.length ? args
   : readdirSync(songsDir).map((d) => join(songsDir, d)).filter((d) => existsSync(join(d, 'chart.json')));
 
+if (!dirs.length) {
+  console.error('평가할 곡이 없습니다.');
+  process.exit(1);
+}
+
+const failures = [];
+// 98점에 조금 못 미치는 점수가 반올림되어 98.0으로 보이지 않게 버림한다
+const floor1 = (x) => (Math.floor(x * 10) / 10).toFixed(1);
 for (const dir of dirs) {
   const r = evaluate(dir, chartOverride);
   console.log(`\n■ ${r.title}`);
@@ -163,6 +193,21 @@ for (const dir of dirs) {
     console.log(`  음계 안 ${r.inScale.toFixed(1)}% (${r.key.tonic} ${r.key.mode})   옥타브 넘는 도약 ${r.leaps}회`
       + (r.onGrid != null ? `   16분 격자 ${r.onGrid.toFixed(0)}% (우연 ${r.gridChance.toFixed(0)}%, BPM ${r.bpm})` : ''));
   }
-  console.log(`  자가점수 ${r.score.toFixed(1)}점 (Perfect ${r.perfect} / Good ${r.good} / Miss ${r.miss})`);
-  console.log(`  노트점수 ${r.noteScore.toFixed(1)}점 (Miss ${r.noteMiss})`);
+  console.log(`  자가점수 ${floor1(r.score)}점 (Perfect ${r.perfect} / Good ${r.good} / Miss ${r.miss})`);
+  console.log(`  노트점수 ${floor1(r.noteScore)}점 (Miss ${r.noteMiss})${r.noteScore < MIN_SCORE ? `   목표 ${MIN_SCORE}점 미달` : ''}`);
+  const c = r.control;
+  console.log(`  대조군   3반음 높게 ${c.shifted.toFixed(1)}   0.5초 늦게 ${c.late.toFixed(1)}   반주만 ${c.inst.toFixed(1)}`
+    + `   (상한 ${MAX_CONTROL.shifted} / ${MAX_CONTROL.late} / ${MAX_CONTROL.inst})`);
+
+  // !(a >= b) 꼴: 점수가 NaN이어도 실패로 잡는다
+  if (!(r.score >= MIN_SCORE)) failures.push(`${r.title}: 자가점수 ${floor1(r.score)}점 (${MIN_SCORE}점 이상이어야 함)`);
+  for (const [k, name] of [['shifted', '3반음 높게'], ['late', '0.5초 늦게'], ['inst', '반주만']]) {
+    if (!(c[k] <= MAX_CONTROL[k])) failures.push(`${r.title}: 대조군 "${name}" ${c[k].toFixed(1)}점 (상한 ${MAX_CONTROL[k]}점)`);
+  }
+}
+
+if (failures.length) {
+  console.error(`\n기준 미달 ${failures.length}건`);
+  for (const f of failures) console.error(`  ✗ ${f}`);
+  process.exitCode = 1;
 }

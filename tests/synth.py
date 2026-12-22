@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""저작권 없는 합성 곡을 만든다. 실제 곡을 쓸 수 없는 CI에서 evaluate.mjs를 돌리기 위한 것.
+
+    uv run --only-group test tests/synth.py <곡들이 들어갈 폴더>
+
+정답 노트를 알고 있으므로 노트 만들기도 검사할 수 있다 (test_notes.py).
+보컬 분리(Demucs)와 음높이 추출(CREPE)은 느려서 건너뛰고, 그 결과에 해당하는 것을 직접 만든다.
+따라서 그 두 단계의 문제는 여기서 잡히지 않는다.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import convert  # noqa: E402
+
+SR, HOP = convert.SR, convert.HOP_S
+CONSONANT = 0.08   # 소절 안에서 음 사이에 오는 자음 길이 (초)
+
+# (음높이, 길이): 소절마다 한 줄, 소절 사이는 쉰다. G장조.
+PHRASES = [
+    [(67, .5), (69, .4), (71, .6), (74, .9)],
+    [(72, .4), (71, .4), (69, .5), (66, .4), (67, 1.1)],
+    [(62, .3), (67, .5), (71, .3), (69, .8)],
+    [(76, .7), (74, .4), (71, .5), (67, .4), (69, 1.0)],
+    [(64, .4), (66, .3), (67, .6), (71, .4), (62, .9)],
+    [(74, .5), (78, .4), (79, 1.2)],
+]
+REST = 0.7
+CHORDS = [(43, 59, 62), (48, 64, 67), (50, 57, 66), (52, 59, 67)]   # G C D Em
+
+
+def melody() -> list[tuple[float, float, int]]:
+    """정답 노트 [(시작, 길이, 음높이)]. 길이에는 앞의 자음을 넣지 않는다."""
+    out, t = [], 1.0
+    for phrase in PHRASES:
+        for midi, d in phrase:
+            out.append((t, d, midi))
+            t += d + CONSONANT
+        t += REST
+    return out
+
+
+def tone(midi: np.ndarray, harmonics: int = 6) -> np.ndarray:
+    phase = 2 * np.pi * np.cumsum(440 * 2 ** ((midi - 69) / 12)) / SR
+    return sum(np.sin(k * phase) / k for k in range(1, harmonics + 1))
+
+
+def render() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(보컬, 반주, 10ms 간격 음높이). 음높이는 자음과 쉼에서 NaN이다 (crepe_pitch의 출력과 같은 꼴)."""
+    truth = melody()
+    duration = truth[-1][0] + truth[-1][1] + 1.0
+    n = int(duration * SR)
+    vocals = np.zeros(n)
+    pitch = np.full(int(duration / HOP), np.nan)
+    rng = np.random.default_rng(0)
+    for i, (t, d, midi) in enumerate(truth):
+        x = np.arange(int(d * SR)) / SR
+        # 0.2초 뒤부터 비브라토: 노트가 비브라토 때문에 잘게 쪼개지지 않는지 본다
+        curve = lambda s: midi + 0.35 * np.clip((s - 0.2) / 0.1, 0, 1) * np.sin(2 * np.pi * 5.5 * s)
+        env = np.minimum(1, np.minimum(x, d - x) / 0.01)
+        a = int(t * SR)
+        vocals[a:a + len(x)] += 0.12 * env * tone(curve(x))
+        f0, f1 = round(t / HOP), round((t + d) / HOP)
+        pitch[f0:f1] = curve(np.arange(f1 - f0) * HOP)
+        if i + 1 < len(truth) and truth[i + 1][0] - (t + d) < CONSONANT + 0.01:   # 다음 음 앞의 자음
+            b, e = int((t + d) * SR), int(truth[i + 1][0] * SR)
+            vocals[b:e] += 0.05 * rng.standard_normal(e - b)
+
+    inst = np.zeros(n)
+    bar = int(2.0 * SR)
+    for i, a in enumerate(range(0, n, bar)):
+        size = min(bar, n - a)
+        for midi in CHORDS[i % len(CHORDS)]:
+            inst[a:a + size] += 0.05 * tone(np.full(size, float(midi)), 3) * np.exp(-np.arange(size) / SR)
+    return np.stack([vocals, vocals], 1), np.stack([inst, inst], 1), pitch
+
+
+def make_notes(vocals: np.ndarray, pitch: np.ndarray) -> tuple[np.ndarray, list[dict]]:
+    """convert.py와 같은 순서로 노트를 만든다."""
+    f0 = convert.voiced_pitch(pitch, convert.frame_db(vocals, len(pitch)))
+    notes = convert.segment_notes(f0, reliable=pitch)
+    return f0, convert.apply_music_rules(notes, None, convert.detect_key(notes))
+
+
+def main() -> int:
+    out = Path(sys.argv[1]) / "합성곡"
+    out.mkdir(parents=True, exist_ok=True)
+    vocals, inst, pitch = render()
+    f0, notes = make_notes(vocals, pitch)
+    convert.save_audio(out / "vocals.ogg", vocals)
+    convert.save_audio(out / "instrumental.ogg", inst)
+    chart = {
+        "version": 1, "title": "합성곡", "duration": round(len(vocals) / SR, 3),
+        "key": convert.detect_key(notes), "tempo": None, "range": convert.vocal_range(notes), "notes": notes,
+        "f0": {"hop": HOP, "midi": [None if np.isnan(v) else round(float(v), 2) for v in f0]},
+    }
+    (out / "chart.json").write_text(json.dumps(chart, ensure_ascii=False), encoding="utf-8")
+    print(f"합성 곡 -> {out} (노트 {len(notes)}개)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
