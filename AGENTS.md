@@ -57,7 +57,7 @@ scripts/sync-songs.sh push    # 새 곡이나 다시 만든 차트 올리기
 
 ## 구조에서 알아둘 것
 
-- **음높이 추출은 느리다**(CPU에서 곡당 3~4분). 결과를 `songs/<곡>/cache/pitch_raw.npy`에 저장하고, `renote.py`는 이것을 재사용한다. 노트 만드는 방식을 실험할 때는 `--pitch` 없이 돌린다.
+- **음높이 추출은 느리다**(CPU에서 곡당 1~3분). 소리가 나는 구간만(`active_spans`) ONNX Runtime으로 잰다. 결과를 `songs/<곡>/cache/pitch_raw.npy`에 저장하고, `renote.py`는 이것을 재사용한다. 노트 만드는 방식을 실험할 때는 `--pitch` 없이 돌린다.
 - **노트의 이어짐은 음높이가 아니라 보컬 음량으로 정한다** (`convert.py`의 `vocal_activity`, `voiced_pitch`). 음높이만 보고 자르면 비브라토와 자음에서 노트가 잘게 끊긴다.
 - `chart.json`의 `onsets`는 음절 시작 후보(초)다. 같은 음이 이어지는 음절은 `notes`에서는 합치고 `onsets`에만 나뉘어 있다. 노트를 음절마다 쪼개면 채점 분모가 바뀌므로 합친 채로 둔다.
 - `chart.json`의 `f0.midi`는 자음 구간을 이어 붙인 곡선이고, 노트의 `v`는 원곡에서 음이 뚜렷했던 시간이다. 채점은 `v`를 분모로 쓴다.

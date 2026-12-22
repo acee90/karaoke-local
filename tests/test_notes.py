@@ -54,6 +54,22 @@ class RulesTest(unittest.TestCase):
             self.assertEqual(len(convert.apply_music_rules(notes, {"bpm": 120}, key)), want)
 
 
+class SpansTest(unittest.TestCase):
+    def test_음높이는_노트_만들기가_쓰는_구간을_빠짐없이_잰다(self):
+        db = np.full(3000, -80.0)
+        for a, b in ((200, 700), (715, 900), (1500, 1560), (2990, 3000)):
+            db[a:b] = -20
+        spans = convert.active_spans(db)
+        seen = np.zeros(len(db), bool)
+        for s, e in spans:
+            seen[s:e] = True
+        self.assertTrue(seen[convert.vocal_activity(db).astype(bool)].all())
+        self.assertLess(seen.mean(), 0.35)               # 조용한 곳은 건너뛴다
+        self.assertEqual(spans[-1][1], 3000)             # 곡 끝을 넘지 않는다
+        self.assertTrue(all(a[1] < b[0] for a, b in zip(spans, spans[1:])))   # 겹치지 않는다
+        self.assertEqual(convert.active_spans(np.full(500, -80.0)), [])
+
+
 def phrases(starts, length=2.0):
     """starts마다 0.25초짜리 음을 이어 부르는 소절. (노트, 음절 시작)"""
     onsets = [round(s + k * 0.25, 2) for s in starts for k in range(int(length / 0.25))]
