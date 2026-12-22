@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import mimetypes
 import os
@@ -206,7 +207,7 @@ def main():
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     except OSError as e:
-        if e.errno != 98:   # 98: 포트가 이미 사용 중
+        if e.errno != errno.EADDRINUSE:   # 번호가 OS마다 다르다 (리눅스 98, macOS 48)
             raise
         raise SystemExit(
             f"포트 {args.port}이 이미 사용 중입니다. 서버가 이미 켜져 있다면 "
