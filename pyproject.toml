@@ -13,6 +13,7 @@ dependencies = [
     "numpy<2",
     "scipy",
     "pyyaml",
+    "transformers>=4.57,<5",
 ]
 
 [dependency-groups]

@@ -3,6 +3,7 @@ import unittest
 
 import numpy as np
 
+import align
 import cases
 import synth
 import convert
@@ -158,6 +159,53 @@ class LyricsTest(unittest.TestCase):
         for text, n in (("헤어진 다음날, 네", 7), ("When the sun comes up", 5),
                         ("loved boxes wanted little like", 8), ("같은 day", 3)):
             self.assertEqual(lyrics.count_syllables(text), n, text)
+
+
+class AlignTest(unittest.TestCase):
+    """정렬 모델의 결과를 다루는 부분. 모델 자체는 무거워서 CI에서 돌리지 않는다."""
+
+    def test_언어를_고른다(self):
+        self.assertEqual(align.language(["사랑해 baby", "너를"]), "ko")
+        self.assertEqual(align.language(["When spring comes"]), "en")
+        self.assertIsNone(align.language(["さくら さくら"]))
+        self.assertIsNone(align.language(["...", "123"]))
+
+    def test_한글은_글자마다_영어는_단어마다_남긴다(self):
+        text = "가나 the sun"
+        chars = [(0, k, t, 0.5) for k, t in
+                 ((0, 1.0), (1, 1.5), (3, 2.0), (4, 2.02), (5, 3.0), (7, 3.4), (8, 3.5), (9, 4.5))]
+        a, none = align.anchors([text, "!!"], chars)
+        # the의 t, h는 앞의 빈 곳에 일찍 붙은 것이다. sun의 u는 길게 끈 모음이라 그대로 둔다
+        self.assertEqual(a["at"], [[1.0, 0], [1.5, 1], [2.96, 3], [3.4, 7]])
+        self.assertEqual(a["last"], 4.5)
+        self.assertIsNone(none)
+
+    def lines(self, db, model, p=0.1, manual=False):
+        """db: 가사 DB 줄 시각, model: 모델이 낸 줄 시각. 네 글자를 0.3초씩 부른다."""
+        onsets = sorted(round(t + k * 0.3, 2) for t in set(model) | set(db) for k in range(4))
+        notes = [{"t": t, "d": 0.3} for t in onsets]
+        entries = [lyrics.Entry(t, "가나다라") for t in db]
+        aligned = [{"p": p, "last": t + 0.9, "at": [[t + k * 0.3 + 0.03, k] for k in range(4)]} for t in model]
+        return lyrics.build_lines(entries, [0.0] * len(db), notes, onsets, aligned, manual)
+
+    def test_이어서_틀린_가사_DB는_모델로_고친다(self):
+        truth = [10, 15, 20, 25, 30, 35, 40, 45]
+        lines = self.lines([10, 15, 20, 25, 30, 41, 46, 51], truth)
+        self.assertEqual([l["t"] for l in lines], truth)
+        self.assertEqual([t for t, _ in lines[5]["words"]], [35, 35.3, 35.6, 35.9])
+
+    def test_모델이_한_줄만_다르고_확률도_낮으면_가사_DB를_따른다(self):
+        db = [10, 15, 20, 25, 30]
+        self.assertEqual([l["t"] for l in self.lines(db, [10, 15, 22, 25, 30])], db)
+        self.assertEqual(self.lines(db, [10, 15, 22, 25, 30], p=0.6)[2]["t"], 22)
+        # 사람이 싱크를 정한 곡은 크게 옮기지 않는다
+        self.assertEqual(self.lines(db, [10, 15, 22, 25, 30], p=0.6, manual=True)[2]["t"], 20)
+
+    def test_대부분의_줄이_다르면_모델을_쓰지_않는다(self):
+        db = [10, 15, 20, 25, 30]
+        lines = self.lines(db, [10, 17, 22, 27, 32], p=0.9)
+        self.assertEqual([l["t"] for l in lines], db)
+        self.assertFalse(any("words" in l for l in lines))
 
 
 if __name__ == "__main__":
