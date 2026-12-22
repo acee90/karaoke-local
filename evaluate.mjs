@@ -30,11 +30,11 @@ import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { detectPitch, rmsDb, freqToMidi, prepareNotes, Scorer } from './player/pitch.js';
+import { analysisWindow, analyzeFrame, rmsDb, prepareNotes, Scorer } from './player/pitch.js';
 import { truthMetrics } from './metrics.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
-const SR = 48000, HOP = 0.01, WIN = 2048;
+const SR = 48000, HOP = 0.01, WIN = analysisWindow(SR);
 const MIN_SCORE = 98;
 // 대조군 상한. 곡마다 점수가 달라서 실제 곡에서 잰 가장 높은 값(6.3 / 56.2 / 19.1)에 조금 여유를 뒀다.
 // 넘으면 상한을 올리지 말고 채점이나 노트에서 원인을 찾는다.
@@ -71,9 +71,8 @@ function vocalActivity(audio) {
 function detectFrames(audio) {
   const frames = [], step = SR / 60;
   for (let pos = 0; pos + WIN <= audio.length; pos += step) {
-    const p = Math.floor(pos), buf = audio.subarray(p, p + WIN);
-    const r = rmsDb(buf) > -50 ? detectPitch(buf, SR) : null;
-    frames.push({ t: (p + WIN / 2) / SR, midi: r ? freqToMidi(r.freq) : null, alts: r ? r.alts.map(freqToMidi) : null });
+    const p = Math.floor(pos);
+    frames.push({ t: (p + WIN / 2) / SR, ...analyzeFrame(audio.subarray(p, p + WIN), SR) });
   }
   return frames;
 }

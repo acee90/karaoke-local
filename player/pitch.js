@@ -21,7 +21,8 @@ export function rmsDb(buf) {
 }
 
 /**
- * YIN 피치 검출. buf 길이의 절반을 적분 구간으로 쓴다.
+ * YIN 피치 검출. buf 길이의 절반을 적분 구간으로 쓴다. 비교하는 두 구간을 늘 buf의 가운데에
+ * 맞추므로, 결과는 buf 가운데 시각의 음높이다 (앞에서부터 쓰면 5~10ms 이른 소리를 재게 된다).
  * 반환: { freq, clarity, alts } 또는 null(무성/불확실).
  *
  * - 뚜렷한 주기(threshold 미만)가 있으면 그중 가장 짧은 것을 고른다 (표준 YIN).
@@ -38,7 +39,8 @@ export function detectPitch(buf, sampleRate, { fmin = 70, fmax = 1000, threshold
   const d = new Float32Array(tauMax + 2);
   for (let tau = 1; tau <= tauMax + 1; tau++) {
     let s = 0;
-    for (let i = 0; i < W; i++) {
+    const from = (buf.length - W - tau) >> 1;
+    for (let i = from; i < from + W; i++) {
       const x = buf[i] - buf[i + tau];
       s += x * x;
     }
@@ -78,6 +80,29 @@ export function detectPitch(buf, sampleRate, { fmin = 70, fmax = 1000, threshold
     clarity: 1 - d[tau],
     alts: dips.filter((t) => t < tau && d[t] < altWeak).map(refine),
   };
+}
+
+/**
+ * 분석 창 길이(샘플). 장치마다 샘플레이트가 달라도 같은 시간(약 43ms)을 보게 한다.
+ * 샘플 수를 고정하면 96kHz에서는 낮은 음을 못 잡고, 16kHz에서는 음이 뭉개진다.
+ */
+export const analysisWindow = (sampleRate) => 2 * Math.round((sampleRate * 1024) / 48000);
+
+/** 창 하나를 분석한다. 플레이어, 재채점, 평가가 모두 이것을 쓴다. -> { db, midi, alts } */
+export function analyzeFrame(buf, sampleRate) {
+  const db = rmsDb(buf);
+  if (db <= -50) return { db, midi: null, alts: null };
+  // 88.2kHz 이상은 이웃 샘플을 평균해 줄인다. 계산량이 제곱으로 늘어 오디오 스레드가 밀리기 때문
+  const k = Math.max(1, Math.round(sampleRate / 48000));
+  let x = buf;
+  if (k > 1) {
+    x = new Float32Array(Math.floor(buf.length / k));
+    for (let i = 0; i < x.length; i++) {
+      for (let j = 0; j < k; j++) x[i] += buf[i * k + j] / k;
+    }
+  }
+  const p = detectPitch(x, sampleRate / k);
+  return { db, midi: p ? freqToMidi(p.freq) : null, alts: p && p.alts.length ? p.alts.map(freqToMidi) : null };
 }
 
 /** 채점에 쓸 노트만 추린다: 키만큼 옮기고, 너무 짧아 맞추기 불가능한 노트는 뺀다. */

@@ -26,7 +26,8 @@ const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')
 // ---------------------------------------------------------------- 재생
 // <audio>의 배속은 시각이 거칠어서 버퍼를 직접 느리게 튼다. 대신 음이 낮게 들린다.
 
-const latency = () => (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
+// 노래방 화면에서 맞춘 "화면 싱크"도 더한다. 블루투스 이어폰이면 찍은 시각이 그만큼 늦어지기 때문
+const latency = () => (ctx.outputLatency || 0) + (ctx.baseLatency || 0) + (+localStorage.getItem('karaoke.heard') || 0) / 1000;
 /** 지금 귀에 들리는 곡 위치 */
 const heard = () => (playing ? Math.max(startPos, startPos + (ctx.currentTime - latency() - startedAt) * rate) : pos);
 
