@@ -23,14 +23,16 @@ jobs:
 
       - name: 문법 확인
         run: |
-          for f in player/*.js evaluate.mjs; do node --check "$f"; done
+          for f in player/*.js *.mjs; do node --check "$f"; done
           bash -n scripts/sync-songs.sh
           uv run --locked --only-group test python -m compileall -q *.py tests
 
-      - name: 채점 검사
-        run: node --test tests/pitch.test.mjs
+      - name: 채점·지표·녹음 검사
+        run: node --test tests/*.test.mjs
       - name: 노트 만들기 검사
-        run: uv run --locked --only-group test python -m unittest discover tests
+        run: |
+          uv run --locked --only-group test tests/cases.py
+          uv run --locked --only-group test python -m unittest discover tests
 
       # 실제 곡은 저작물이라 CI에서 쓸 수 없다. 합성 곡으로 자가점수와 대조군 기준을 확인한다
       - name: 합성 곡 품질 평가

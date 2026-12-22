@@ -24,7 +24,10 @@ uv run renote.py --no-music      # 음악 규칙 없이 (비교용)
 node evaluate.mjs                # 품질 평가
 uv run serve.py                  # http://localhost:8766
 node --check player/app.js       # 문법 확인
-node --test tests/pitch.test.mjs                                 # 채점·검출기 검사
+node evaluate.mjs --save 전.json     # 결과 저장. 고친 뒤 --compare 전.json 으로 비교
+node rescore.mjs 녹음.wav            # 플레이어에서 저장한 마이크 녹음을 다시 채점
+node --test tests/*.test.mjs                                     # 채점·지표·녹음 검사
+uv run --only-group test tests/cases.py                          # 노트 만들기가 어려워하는 경우의 표
 uv run --only-group test python -m unittest discover tests       # 노트 만들기·가사 줄 검사
 ```
 
@@ -57,8 +60,9 @@ scripts/sync-songs.sh push    # 새 곡이나 다시 만든 차트 올리기
 - **노트의 이어짐은 음높이가 아니라 보컬 음량으로 정한다** (`convert.py`의 `vocal_activity`, `voiced_pitch`). 음높이만 보고 자르면 비브라토와 자음에서 노트가 잘게 끊긴다.
 - `chart.json`의 `f0.midi`는 자음 구간을 이어 붙인 곡선이고, 노트의 `v`는 원곡에서 음이 뚜렷했던 시간이다. 채점은 `v`를 분모로 쓴다.
 - **실시간 음정 분석은 AudioWorklet에서 한다** (`player/worklet.js`). 화면 갱신(requestAnimationFrame)에 묶으면 탭이 가려졌을 때 분석이 끊겨 점수가 틀어진다. 분석 결과에는 오디오 시계 시각이 붙어 있고, 채점은 그 시각으로 한다.
-- `player/pitch.js`는 브라우저, 워클릿, Node(평가)에서 함께 쓰는 순수 로직이다. DOM이나 Web Audio에 의존하는 코드를 넣지 않는다.
+- `player/pitch.js`, `player/lyrics.js`(색 채움·음절), `player/recording.js`(녹음·재채점)는 브라우저와 Node(평가)에서 함께 쓰는 순수 로직이다. DOM이나 Web Audio에 의존하는 코드를 넣지 않는다.
 - 검출기(`detectPitch`)는 주 후보 외에 더 짧은 주기의 대체 후보(`alts`)를 함께 낸다. 화음이 섞인 소리에서 낮은 음을 잘못 고르는 경우 때문이며, 채점은 후보 중 정답에 가장 가까운 것을 쓴다.
+- **재채점(`rescore`)은 플레이어의 채점 과정을 그대로 재현한다.** `app.js`에서 채점기에 영향을 주는 동작(재생, 탐색, 키 변경, 지연 보정, 버리는 프레임 조건)을 고치면 `recording.js`도 함께 고친다.
 - 채점과 화면은 옥타브를 접어서 비교한다 (`foldDiff`).
 - 키 변경은 서버가 ffmpeg rubberband로 음원을 만들어 `songs/<곡>/cache/`에 저장한다. 차트의 음높이는 플레이어가 반음 수만큼 더해서 쓴다.
 - `chart.json`은 가사를 다시 붙이면 바뀌므로 서버가 캐시하지 않게 한다. 음원은 캐시한다.
@@ -75,4 +79,5 @@ scripts/sync-songs.sh push    # 새 곡이나 다시 만든 차트 올리기
 
 - 차트: `node evaluate.mjs`.
 - 플레이어: `uv run serve.py` 후 `http://localhost:8766/?selftest`. 마이크 대신 원곡 보컬이 입력으로 들어간다. 점수가 98점 이상이고 콘솔 오류가 없어야 한다.
-- 실제 마이크 입력은 자동으로 검증할 방법이 아직 없다. 마이크 경로를 고쳤으면 그 사실을 보고에 적는다.
+- 노트 만들기: `tests/cases.py`로 전후를 비교한다. 나아졌으면 `tests/test_notes.py`의 하한도 조인다. 곡에 사람이 표시한 정답 구간(`truth.json`, 형식은 `metrics.mjs`)이 있으면 `evaluate.mjs`가 시작 오차도 잰다.
+- 실제 마이크 입력은 자동으로 검증할 방법이 아직 없다. 사람이 부른 뒤 결과 화면의 "녹음 저장"으로 받은 파일을 `rescore.mjs`로 다시 채점해 2점 이내인지 본다. 마이크 경로를 고쳤으면 그 사실을 보고에 적는다.

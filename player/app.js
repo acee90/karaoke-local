@@ -1,4 +1,6 @@
 import { midiName, prepareNotes, Scorer, foldDiff, FULL_TOL, HALF_TOL } from './pitch.js';
+import { withNotes, lineProgress } from './lyrics.js';
+import { Recorder, encodeWav } from './recording.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -24,6 +26,7 @@ let playing = false, startedAt = 0, pausedAt = 0;
 let busy = false;
 let trail = [];           // 내가 부른 음 궤적 [{ t, m, hit }]
 let loadToken = 0;
+const recorder = new Recorder();   // 부른 소리. 메모리에만 두고, 저장을 눌러야 파일이 된다
 
 // ---------------------------------------------------------------- 상태 표시
 
@@ -67,7 +70,7 @@ async function initAudio() {
   const sink = ctx.createGain();
   sink.gain.value = 0;
   pitchNode.connect(sink).connect(ctx.destination);
-  pitchNode.port.onmessage = (e) => onPitch(e.data);
+  pitchNode.port.onmessage = (e) => (e.data.rec ? onRecorded(e.data) : onPitch(e.data));
 }
 
 async function fetchStem(id, stem, key) {
@@ -112,6 +115,7 @@ async function play() {
   if (playing) return;
   if (pausedAt >= song.chart.duration - 0.05) seekTo(0);
   startSources(pausedAt);
+  recorder.log(ctx.currentTime, 'play', { t: pausedAt });
   playing = true;
   $('playBtn').textContent = '일시정지';
 }
@@ -131,6 +135,8 @@ function seekTo(t) {
   if (was) pause();
   pausedAt = t;
   scorer.resetFrom(t);
+  if (t === 0) recorder.clear(song.key);   // 처음부터 다시 부르면 앞의 기록은 모두 지워진다
+  else if (ctx) recorder.log(ctx.currentTime, 'reset', { t });
   trail = trail.filter((p) => p.t < t);
   if (was) play();
 }
@@ -153,7 +159,25 @@ function finish() {
     : b > 0 ? `전체적으로 약 ${b}센트 높게 불렀습니다.` : `전체적으로 약 ${-b}센트 낮게 불렀습니다.`;
   $('resNote').textContent = note
     + (judged && s.skipped ? ` 건너뛴 노트 ${s.skipped}개는 점수에서 뺐습니다.` : '');
+  $('resSave').hidden = !recorder.length;
+  recorder.score = s.score;
   $('result').showModal();
+}
+
+/** 부른 소리를 채점 정보와 함께 WAV로 내려받는다. 서버나 외부로는 보내지 않는다. */
+function saveRecording() {
+  const meta = {
+    version: 1, song: song.id, title: song.chart.title, noteCount: song.chart.notes.length,
+    sampleRate: ctx.sampleRate, key: recorder.key, score: recorder.score,
+    runs: recorder.runs, ops: recorder.ops, truncated: recorder.truncated,
+  };
+  const url = URL.createObjectURL(new Blob([encodeWav(recorder.samples(), meta)], { type: 'audio/wav' }));
+  const a = document.createElement('a');
+  const now = new Date(), two = (n) => String(n).padStart(2, '0');
+  a.href = url;
+  a.download = `${song.id}_${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}_${two(now.getHours())}${two(now.getMinutes())}.wav`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 // ---------------------------------------------------------------- 곡 불러오기
@@ -208,6 +232,7 @@ async function loadSong(id) {
     if (token !== loadToken) return;
     song = { id, chart, inst, voc, key: 0 };
     applyNotes();
+    recorder.clear();
     $('lyricSync').value = localStorage.getItem(`karaoke.lyricOffset.${id}`) ?? 0;
     prepareLyrics();
     $('seek').max = chart.duration;
@@ -233,6 +258,7 @@ async function changeKey(delta) {
     if (token !== loadToken) return;
     Object.assign(song, { inst, voc, key });
     applyNotes(true);
+    recorder.log(ctx.currentTime, 'key', { key, t: pausedAt });
     setBusy(false);
     if (was) play();
   } catch (e) {
@@ -274,27 +300,12 @@ function prepareLyrics() {
   const src = song.chart.lyrics?.lines || [];
   let block = 0;
   song.lines = src.map((l, i) => {
-    const t = l.t + off, e = l.e + off;
     const first = i === 0 || l.t - src[i - 1].e > GAP;   // 간주 뒤 첫 줄은 다시 윗줄부터
     if (first) block = i;
-    const segs = song.chart.notes.filter((n) => n.t >= t - 0.15 && n.t < e);
-    return { t, e, text: l.text, first, slot: (i - block) % 2, segs, total: segs.reduce((a, n) => a + n.d, 0) };
+    return { ...withNotes(l, song.chart.notes, off), first, slot: (i - block) % 2 };
   });
   $('songTitle').textContent = song.chart.title;
   shown[0] = shown[1] = null;
-}
-
-/** 줄의 색 채움 비율. 글자별 타이밍이 없어서, 그 줄에서 실제 노래가 나오는 구간을 따라 채운다. */
-function lineProgress(line, now) {
-  if (now <= line.t) return 0;
-  if (now >= line.e) return 1;
-  if (!line.total) return (now - line.t) / (line.e - line.t);
-  let acc = 0;
-  for (const n of line.segs) {
-    if (now >= n.t + n.d) acc += n.d;
-    else if (now > n.t) acc += now - n.t;
-  }
-  return acc / line.total;
 }
 
 function setLine(slot, idx, progress) {
@@ -409,6 +420,12 @@ function onPitch({ t: at, db, midi, alts }) {
   }
 }
 
+/** 분석기에서 온 소리 조각. 채점하는 동안의 것만 남긴다. */
+function onRecorded({ rec, at }) {
+  if (!(micOn || SELFTEST) || !playing || !song) return;
+  recorder.add(rec, at, ctx.sampleRate, at - sungTime(at));
+}
+
 function nearestNoteMidi(t) {
   const { notes } = scorer;
   const next = notes[scorer.idx], prev = notes[scorer.idx - 1];
@@ -521,6 +538,7 @@ $('lyricSync').oninput = (e) => {
 
 $('seek').oninput = () => { tick.seeking = true; };
 $('seek').onchange = (e) => { tick.seeking = false; seekTo(+e.target.value); };
+$('resSave').onclick = saveRecording;
 $('resClose').onclick = () => { $('result').close(); seekTo(0); };
 
 document.addEventListener('keydown', (e) => {

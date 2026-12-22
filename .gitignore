@@ -5,3 +5,5 @@ songs/
 __pycache__/
 *.pyc
 .claude/
+# 마이크 녹음 (내 목소리)
+*.wav

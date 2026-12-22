@@ -3,6 +3,7 @@ import unittest
 
 import numpy as np
 
+import cases
 import synth
 import convert
 import lyrics
@@ -26,6 +27,27 @@ class NotesTest(unittest.TestCase):
         reliable[50:80] = np.nan
         notes = convert.segment_notes(f0, reliable=reliable)
         self.assertEqual([n["midi"] for n in notes], [60, 67])
+
+
+class CasesTest(unittest.TestCase):
+    # 지금 수준: (시작 검출률 하한 %, 평균 오차 상한 ms). 목표는 cases.py에 있다.
+    # 노트 만들기가 나아지면 이 값도 함께 조인다.
+    FLOOR = {
+        "같은 음 8분음표 12음절": (8, 20),
+        "자음 30ms": (100, 15),
+        "자음 80ms": (83, 40),
+        "자음 140ms": (8, 65),
+        "반음 간격 8분음표": (50, 15),
+        "120BPM 16분음표 16개": (43, 26),
+    }
+
+    def test_어려운_경우가_지금보다_나빠지지_않는다(self):
+        self.assertEqual(set(self.FLOOR), set(cases.CASES))
+        for name, (recall, error_ms) in self.FLOOR.items():
+            with self.subTest(name):
+                r = cases.measure(name)
+                self.assertGreaterEqual(r["recall"], recall)
+                self.assertLessEqual(abs(r["error_ms"]), error_ms)
 
 
 class LyricsTest(unittest.TestCase):
