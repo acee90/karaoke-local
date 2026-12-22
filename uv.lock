@@ -242,6 +242,12 @@ dependencies = [
     { name = "yt-dlp" },
 ]
 
+[package.dev-dependencies]
+test = [
+    { name = "numpy" },
+    { name = "scipy" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "demucs", specifier = "==4.0.1" },
@@ -252,6 +258,12 @@ requires-dist = [
     { name = "torchaudio", specifier = "==2.5.1", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchcrepe", specifier = ">=0.0.23" },
     { name = "yt-dlp" },
+]
+
+[package.metadata.requires-dev]
+test = [
+    { name = "numpy", specifier = "<2" },
+    { name = "scipy" },
 ]
 
 [[package]]

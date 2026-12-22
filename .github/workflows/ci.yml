@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: ffmpeg 설치
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg
+
+      - name: 문법 확인
+        run: |
+          for f in player/*.js evaluate.mjs; do node --check "$f"; done
+          bash -n scripts/sync-songs.sh
+          uv run --locked --only-group test python -m compileall -q *.py tests
+
+      - name: 채점 검사
+        run: node --test tests/pitch.test.mjs
+      - name: 노트 만들기 검사
+        run: uv run --locked --only-group test python -m unittest discover tests
+
+      # 실제 곡은 저작물이라 CI에서 쓸 수 없다. 합성 곡으로 자가점수와 대조군 기준을 확인한다
+      - name: 합성 곡 품질 평가
+        env:
+          KARAOKE_SONGS: ${{ runner.temp }}/songs
+        run: |
+          uv run --locked --only-group test tests/synth.py "$KARAOKE_SONGS"
+          node evaluate.mjs
