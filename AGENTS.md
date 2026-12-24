@@ -59,10 +59,10 @@ scripts/sync-songs.sh push    # 새 곡이나 다시 만든 차트 올리기
 
 - **음높이 추출은 느리다**(CPU에서 곡당 1~3분). 소리가 나는 구간만(`active_spans`) ONNX Runtime으로 잰다. 결과를 `songs/<곡>/cache/pitch_raw.npy`에 저장하고, `renote.py`는 이것을 재사용한다. 노트 만드는 방식을 실험할 때는 `--pitch` 없이 돌린다.
 - **노트의 이어짐은 음높이가 아니라 보컬 음량으로 정한다** (`convert.py`의 `vocal_activity`, `voiced_pitch`). 음높이만 보고 자르면 비브라토와 자음에서 노트가 잘게 끊긴다.
-- `chart.json`의 `onsets`는 음절 시작 후보(초)다. 같은 음이 이어지는 음절은 `notes`에서는 합치고 `onsets`에만 나뉘어 있다. 노트를 음절마다 쪼개면 채점 분모가 바뀌므로 합친 채로 둔다.
+- `chart.json`의 `onsets`는 음절 시작 후보(초)다. 같은 음이 이어지는 음절은 `notes`에서는 합치고 `onsets`에만 나뉘어 있다. 노트를 음절마다 쪼개면 채점 분모가 바뀌므로 합친 채로 둔다. 화면의 음절 선은 `splitNotes`(player/lyrics.js)가 따로 정한다.
 - `chart.json`의 `f0.midi`는 자음 구간을 이어 붙인 곡선이고, 노트의 `v`는 원곡에서 음이 뚜렷했던 시간이다. 채점은 `v`를 분모로 쓴다.
 - **실시간 음정 분석은 AudioWorklet에서 한다** (`player/worklet.js`). 화면 갱신(requestAnimationFrame)에 묶으면 탭이 가려졌을 때 분석이 끊겨 점수가 틀어진다. 분석 결과에는 오디오 시계 시각이 붙어 있고, 채점은 그 시각으로 한다.
-- `player/pitch.js`, `player/lyrics.js`(음절 배정·색 채움), `player/recording.js`(녹음·재채점), `player/marks.js`(정답 표시), `player/trail.js`(점), `player/latency.js`(지연 재기), `player/bleed.js`(스피커 소리 감지)는 브라우저와 Node(평가)에서 함께 쓰는 순수 로직이다. DOM이나 Web Audio에 의존하는 코드를 넣지 않는다.
+- `player/pitch.js`, `player/lyrics.js`(음절 배정·색 채움·음절 선), `player/recording.js`(녹음·재채점), `player/marks.js`(정답 표시), `player/trail.js`(점), `player/latency.js`(지연 재기), `player/bleed.js`(스피커 소리 감지)는 브라우저와 Node(평가)에서 함께 쓰는 순수 로직이다. DOM이나 Web Audio에 의존하는 코드를 넣지 않는다.
 - 검출기(`detectPitch`)는 주 후보 외에 더 짧은 주기의 대체 후보(`alts`)를 함께 낸다. 화음이 섞인 소리에서 낮은 음을 잘못 고르는 경우 때문이며, 채점은 후보 중 정답에 가장 가까운 것을 쓴다.
 - **재채점(`rescore`)은 플레이어의 채점 과정을 그대로 재현한다.** `app.js`에서 채점기에 영향을 주는 동작(재생, 탐색, 키 변경, 지연 보정, 버리는 프레임 조건)을 고치면 `recording.js`도 함께 고친다.
 - 채점은 옥타브를 접어서 비교한다 (`foldDiff`). 화면의 점(`trail.js`)은 정답이 아니라 직전 음과의 이어짐으로 후보를 고르고, 최근 1초의 대다수가 어긋날 때만 옥타브를 옮긴다. 정답 쪽으로 붙여 그리지 않는다.
