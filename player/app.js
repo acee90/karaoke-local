@@ -1,5 +1,5 @@
 import { midiName, prepareNotes, Scorer, FULL_TOL, HALF_TOL } from './pitch.js';
-import { prepareLine, lineProgress } from './lyrics.js';
+import { prepareLine, lineProgress, splitNotes } from './lyrics.js';
 import { Recorder, encodeWav } from './recording.js';
 import { PitchTrail, pitchRange } from './trail.js';
 import { METHODS, measureDelay } from './latency.js';
@@ -15,7 +15,7 @@ const NOW_AT = 0.3;      // 현재 위치 선의 가로 위치 비율
 const KEY_MIN = -6, KEY_MAX = 6;
 const GAP = 8;           // 줄 사이가 이보다 길면 간주로 본다 (초)
 const LEAD = 5;          // 간주 뒤 가사를 미리 띄우는 시간 (초)
-const COLORS = { perfect: '#4ade80', good: '#facc15', miss: '#f87171', note: '#5b6cff', dim: '#8b90a3' };
+const COLORS = { perfect: '#4ade80', good: '#facc15', miss: '#f87171', note: '#5b6cff', dim: '#8b90a3', split: '#181a22' };
 
 const canvas = $('roll');
 const g = canvas.getContext('2d');
@@ -314,6 +314,8 @@ function prepareLyrics() {
     if (first) block = i;
     return { ...prepareLine(l, song.chart, off), first, slot: (i - block) % 2 };
   });
+  // 시각만 담으므로 키를 바꿔 song.notes를 새로 만들어도 그대로 맞는다
+  song.splits = splitNotes(song.notes, song.lines, song.chart.onsets);
   $('songTitle').textContent = song.chart.title;
   shown[0] = shown[1] = null;
 }
@@ -646,6 +648,10 @@ function draw() {
     g.beginPath();
     g.roundRect(x(n.t), y(n.midi) - h / 2, Math.max(3, x(n.t + n.d) - x(n.t) - 1), h, h / 3);
     g.fill();
+    // 합쳐진 음절의 시작. 배경색으로 그어서, 채점 뒤 막대 색이 바뀌어도 잘 보이게 한다
+    g.globalAlpha = 1;
+    g.fillStyle = COLORS.split;
+    for (const s of song.splits[i]) g.fillRect(x(s) - dpr, y(n.midi) - h / 2, 2 * dpr, h);
   });
   g.globalAlpha = 1;
   // 막대 뒤에 두면 가려져서 안 보이므로 위에 얇게 겹친다

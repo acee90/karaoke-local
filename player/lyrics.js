@@ -75,6 +75,7 @@ export function assignSyllables(count, marks, end) {
 /**
  * 화면에 그릴 가사 줄. off: 사용자가 정한 가사 싱크(초).
  * keys = [[초, 줄에서의 가로 위치 0~1], ...]: 색 채움이 이 점들을 차례로 지난다.
+ * sung = 음절이 불린 시각. syllables와 달리 가사 싱크를 조금 민 만큼은 넣지 않는다 (노트와 견줄 때 쓴다).
  */
 export function prepareLine(line, chart, off = 0) {
   // 0.5초 안쪽은 자리는 맞고 취향이나 기기 차이로 미는 것으로 보고 통째로 옮긴다.
@@ -114,6 +115,7 @@ export function prepareLine(line, chart, off = 0) {
     t: line.t + off, e: line.e + off, text: line.text,
     start: (times[0] ?? t) + slide,   // 첫 음절. 카운트다운이 여기에 맞춘다
     syllables: times.map((s) => s + slide),
+    sung: times, from: t, to: e,
     keys: keys.map(([s, x]) => [s + slide, x]),
   };
 }
@@ -127,4 +129,27 @@ export function lineProgress(line, now) {
     if (now < t1) return x0 + ((x1 - x0) * (now - t0)) / (t1 - t0);
   }
   return 1;
+}
+
+const EDGE_S = 0.08;   // 막대 끝에서 이 안쪽이면 이 막대나 다음 막대의 시작과 같은 음절로 본다
+
+/**
+ * 노트 막대마다 그 안에서 새로 시작하는 음절의 시각: [[초, ...], ...] (notes와 같은 순서).
+ *
+ * 같은 음이 이어지는 음절은 채점 때문에 노트 하나로 합쳐 두므로, 화면에서만 나눠 보여 주는 데 쓴다.
+ * 가사가 있는 곳은 가사의 음절을 따른다: onsets만 보면 길게 끄는 음이 흔들린 곳에도 선이 생기고,
+ * 소리가 이어져 시작점을 못 찾은 음절에는 선이 없다. 가사가 없는 곳은 onsets가 유일한 단서다.
+ * lines는 prepareLine의 결과. onsets가 없는 옛 차트에서는 가사만 쓴다.
+ */
+export function splitNotes(notes, lines, onsets = []) {
+  const loose = onsets.filter((o) => !lines.some((l) => o >= l.from - 0.05 && o < l.to));
+  const starts = [...lines.flatMap((l) => l.sung), ...loose].sort((a, b) => a - b);
+  return notes.map((n) => {
+    const out = [];
+    for (const s of starts) {
+      if (s < n.t + EDGE_S || s > n.t + n.d - EDGE_S) continue;
+      if (!out.length || s - out[out.length - 1] > 0.05) out.push(s);
+    }
+    return out;
+  });
 }

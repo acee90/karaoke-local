@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pair, onsetScore, beatScore, truthMetrics } from '../metrics.mjs';
-import { syllableStarts, prepareLine, lineProgress, assignSyllables } from '../player/lyrics.js';
+import { syllableStarts, prepareLine, lineProgress, assignSyllables, splitNotes } from '../player/lyrics.js';
 
 const near = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol, `${a} != ${b}`);
 
@@ -70,6 +70,19 @@ test('색 채움: 단어 시각이 있으면 단어마다 따로 맞춘다', () 
   near(line.syllables[2], 11);
   assert.equal(line.syllables.length, 4);
   assert.ok(line.syllables[1] < 11 && line.syllables[3] > 11);
+});
+
+test('음절 선: 합쳐진 막대 안에서 시작하는 음절만, 가사가 없으면 onsets로', () => {
+  const notes = [{ t: 10, d: 1.2 }, { t: 11.2, d: 2 }, { t: 20, d: 1 }];
+  // 다의 시작은 못 찾았고(10.8), 끄는 라가 흔들려 헛것(12.2)이 있다. 20초부터는 가사가 없다
+  const chart = { notes, onsets: [10, 10.4, 11.2, 12.2, 20, 20.5] };
+  const src = { t: 10, e: 13.2, text: '가나다라', words: [[10, 0], [10.4, 1], [10.8, 2], [11.2, 3]] };
+  const want = [[10.4, 10.8], [], [20.5]];
+  const split = (off) => splitNotes(notes, [prepareLine(src, chart, off)], chart.onsets);
+  assert.deepEqual(split(0), want);
+  assert.deepEqual(split(0.3), want);   // 가사만 조금 밀어도 선은 막대에 붙어 있다
+  assert.deepEqual(splitNotes(notes, [], chart.onsets), [[10.4], [12.2], [20.5]]);
+  assert.deepEqual(splitNotes(notes, []), [[], [], []]);
 });
 
 test('truthMetrics: 정답 구간 밖은 보지 않고, 없는 지표는 내지 않는다', () => {
