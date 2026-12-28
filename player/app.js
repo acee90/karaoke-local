@@ -1,4 +1,5 @@
 import { midiName, prepareNotes, Scorer, foldDiff, FULL_TOL, HALF_TOL } from './pitch.js';
+import { estimateLatency, TICK_PERIOD, LEAD_TICKS, COUNT_TICKS } from './latency.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -15,8 +16,8 @@ const COLORS = { perfect: '#4ade80', good: '#facc15', miss: '#f87171', note: '#5
 const canvas = $('roll');
 const g = canvas.getContext('2d');
 
-let ctx = null, ctxReady = null, instGain, vocGain, pitchNode = null;
-let micOn = false, micInputLatency = 0;
+let ctx = null, ctxReady = null, instGain, vocGain, pitchNode = null, sink;
+let micOn = false, micInputLatency = 0, micSource = null;
 let song = null;          // { id, chart, notes, inst, voc, key, lo, hi }
 let scorer = null;
 let sources = [];
@@ -64,7 +65,7 @@ async function initAudio() {
   // 피치 분석은 오디오 스레드에서: 탭이 가려져도 끊기지 않고 시각도 정확하다
   await ctx.audioWorklet.addModule('/player/worklet.js');
   pitchNode = new AudioWorkletNode(ctx, 'pitch-processor', { numberOfInputs: 1, numberOfOutputs: 1 });
-  const sink = ctx.createGain();
+  sink = ctx.createGain();   // 분석기는 출력까지 이어져 있어야 돈다. 소리는 내지 않는다
   sink.gain.value = 0;
   pitchNode.connect(sink).connect(ctx.destination);
   pitchNode.port.onmessage = (e) => onPitch(e.data);
@@ -359,7 +360,8 @@ async function enableMic() {
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     });
     micInputLatency = stream.getAudioTracks()[0].getSettings().latency || 0;
-    ctx.createMediaStreamSource(stream).connect(pitchNode);
+    micSource = ctx.createMediaStreamSource(stream);
+    micSource.connect(pitchNode);
     micOn = true;
     $('micBtn').textContent = '마이크 켜짐';
     $('micBtn').classList.add('on');
@@ -367,6 +369,82 @@ async function enableMic() {
   } catch (e) {
     setStatus(`마이크를 쓸 수 없습니다: ${e.message}`);
     setTimeout(() => !busy && setStatus(''), 4000);
+  }
+}
+
+// ---------------------------------------------------------------- 지연 재기
+
+let calRun = null;      // 재는 중이면 { stop }
+let calResult = null;   // 적용을 기다리는 값 (ms)
+
+function tickSound(at, dest) {
+  const osc = ctx.createOscillator(), env = ctx.createGain();
+  osc.frequency.value = 2000;
+  env.gain.setValueAtTime(0.7, at);
+  env.gain.exponentialRampToValueAtTime(0.001, at + 0.04);
+  osc.connect(env).connect(dest);
+  osc.start(at);
+  osc.stop(at + 0.05);
+}
+
+function showCalibration(msg, { running = false, result = null } = {}) {
+  calResult = result;
+  $('calMsg').textContent = msg;
+  $('calStart').disabled = running;
+  $('calStart').textContent = result == null ? '시작' : '다시 재기';
+  $('calStart').classList.toggle('primary', result == null);
+  $('calApply').hidden = result == null;
+  if (!running) $('calBeat').textContent = '';
+}
+
+/** 틱을 내고, 마이크에 들어온 박수(또는 틱 자체)와의 시간 차이로 싱크 보정값을 구한다. */
+async function calibrate() {
+  if (calRun) return;
+  let stopped = false, cleanup = () => {};
+  const run = calRun = { stop() { stopped = true; cleanup(); if (calRun === run) calRun = null; } };
+  showCalibration('마이크를 준비하는 중...', { running: true });
+  try {
+    pause();
+    await enableMic();
+    if (stopped) return;
+    if (!micOn) return showCalibration('마이크를 쓸 수 없습니다. 브라우저의 마이크 권한을 확인하세요.');
+
+    const out = ctx.createGain();
+    out.connect(ctx.destination);
+    const node = new AudioWorkletNode(ctx, 'onset-processor');
+    micSource.connect(node);
+    node.connect(sink);
+    const onsets = [];
+    node.port.onmessage = (e) => onsets.push(e.data);
+    cleanup = () => { out.disconnect(); micSource.disconnect(node); node.disconnect(); node.port.close(); };
+
+    const start = ctx.currentTime + 0.8;
+    const ticks = Array.from({ length: LEAD_TICKS + COUNT_TICKS }, (_, i) => start + i * TICK_PERIOD);
+    for (const t of ticks) tickSound(t, out);
+    showCalibration('소리에 맞춰 박수를 치세요.', { running: true });
+
+    // 마지막 틱에 대한 박수까지 기다린다. 끝은 오디오 시계로 판단한다 (탭이 가려져도 어긋나지 않게)
+    const end = ticks[ticks.length - 1] + TICK_PERIOD + outputLatency() + micInputLatency;
+    while (!stopped && ctx.currentTime < end) {
+      const n = ticks.filter((t) => t + outputLatency() <= ctx.currentTime).length;
+      $('calBeat').textContent = n === 0 ? '' : n <= LEAD_TICKS ? '듣기' : `${n - LEAD_TICKS} / ${COUNT_TICKS}`;
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    if (stopped) return;
+
+    // 채점(sungTime)이 이미 빼는 지연은 여기서도 빼고, 남는 만큼만 싱크 보정으로 쓴다
+    const known = outputLatency() + micInputLatency;
+    const r = estimateLatency(ticks.slice(LEAD_TICKS), onsets.map((t) => t - known),
+      { min: +sync.min / 1000, max: +sync.max / 1000 });
+    if (r.error === 'silent') return showCalibration('소리가 들어오지 않았습니다. 마이크 가까이에서 더 크게 쳐 주세요.');
+    if (r.error) return showCalibration('박자가 고르지 않아 재지 못했습니다. 조용한 곳에서 다시 해 보세요.');
+    const ms = Math.round((r.offset * 1000) / +sync.step) * +sync.step;
+    showCalibration(`싱크 보정 ${ms}ms (지금 ${sync.value}ms) · ${COUNT_TICKS}번 중 ${r.hits}번 맞음, 흔들림 ±${Math.round(r.spread * 1000)}ms`,
+      { result: ms });
+  } catch (e) {
+    if (!stopped) showCalibration(`재지 못했습니다: ${e.message}`);
+  } finally {
+    if (!stopped) run.stop();
   }
 }
 
@@ -507,6 +585,16 @@ const showSync = () => { $('syncVal').textContent = `${sync.value}ms`; };
 sync.oninput = () => { showSync(); localStorage.setItem('karaoke.sync', sync.value); };
 showSync();
 
+$('calOpen').onclick = () => { pause(); showCalibration(''); $('calibrate').showModal(); };
+$('calStart').onclick = calibrate;
+$('calApply').onclick = () => {
+  sync.value = calResult;
+  sync.oninput();
+  $('calibrate').close();
+};
+$('calClose').onclick = () => $('calibrate').close();
+$('calibrate').addEventListener('close', () => calRun?.stop());   // Esc로 닫아도 멈춘다
+
 $('lyricSync').oninput = (e) => {
   if (!song) return;
   localStorage.setItem(`karaoke.lyricOffset.${song.id}`, e.target.value);
@@ -519,7 +607,7 @@ $('resClose').onclick = () => { $('result').close(); seekTo(0); };
 
 document.addEventListener('keydown', (e) => {
   if (e.target.matches('input, select') || (e.target.matches('button') && e.code === 'Space')) return;
-  if ($('result').open || !song) return;
+  if (document.querySelector('dialog[open]') || !song) return;
   if (e.code === 'Space') { e.preventDefault(); playing ? pause() : play(); }
   else if (e.code === 'ArrowLeft') seekTo(songTime() - 5);
   else if (e.code === 'ArrowRight') seekTo(songTime() + 5);
@@ -528,6 +616,7 @@ document.addEventListener('keydown', (e) => {
 if (SELFTEST) {
   $('micBtn').textContent = '점검 모드 (원곡 보컬 입력)';
   $('micBtn').disabled = true;
+  $('calOpen').disabled = true;
 }
 
 loadSongList();

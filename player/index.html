@@ -118,6 +118,12 @@
   #resGrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 18px 0; }
   #resGrid b { display: block; font-size: 20px; }
   #resNote { color: var(--dim); margin-bottom: 18px; }
+  #calibrate { max-width: 440px; }
+  #calibrate h2 { font-size: 18px; margin: 0 0 12px; }
+  #calibrate p { margin: 0 0 10px; color: var(--dim); word-break: keep-all; }
+  #calBeat { font-size: 40px; font-weight: 800; line-height: 1.4; min-height: 1.4em; color: var(--accent); }
+  #calMsg { min-height: 3em; margin-bottom: 14px; word-break: keep-all; }
+  #calButtons { display: flex; justify-content: center; gap: 10px; }
 </style>
 </head>
 <body>
@@ -173,6 +179,7 @@
     <div class="group" title="내 목소리 표시가 노트보다 늦게/빠르게 찍히면 조절하세요">
       <span class="label">싱크 보정</span>
       <input type="range" id="sync" min="-200" max="400" step="10" value="0"><span id="syncVal">0ms</span>
+      <button class="btn" id="calOpen">지연 재기</button>
     </div>
     <div class="group" title="가사가 노래보다 빠르거나 늦으면 조절하세요 (곡마다 저장)">
       <span class="label">가사 싱크</span>
@@ -193,6 +200,19 @@
   </div>
   <div id="resNote"></div>
   <button class="btn primary" id="resClose">다시 부르기</button>
+</dialog>
+
+<dialog id="calibrate" aria-labelledby="calTitle">
+  <h2 id="calTitle">지연 재기</h2>
+  <p>노래할 때 쓰는 이어폰을 끼고, "틱" 소리에 맞춰 박수를 치세요. 처음 두 번은 듣고 박자만 잡으면 됩니다.</p>
+  <p>이어폰 한쪽을 마이크에 바짝 대면 박수 없이 더 정확하게 잴 수 있습니다.</p>
+  <div id="calBeat"></div>
+  <div id="calMsg" role="status"></div>
+  <div id="calButtons">
+    <button class="btn primary" id="calStart">시작</button>
+    <button class="btn primary" id="calApply" hidden>적용</button>
+    <button class="btn" id="calClose">닫기</button>
+  </div>
 </dialog>
 
 <script type="module" src="/player/app.js"></script>
